@@ -10,11 +10,7 @@ import Axi4Lite :: *;
 import BlueMipi :: *;
 import MipiCsi2RxConfig :: *;
 
-/*
- * Verilog tops of the receiver, configured by MipiCsi2RxConfig (written by make verilog): registers on AXI4-Lite
- * (256 bytes from address 0), video on AXI4-Stream, both in aclk. mkMipiCsi2RxBytes (here) takes deserialized bytes
- * from any front end; mkMipiCsi2RxS7 (7-series) and mkMipiCsi2RxUsp (UltraScale+) contain one.
- */
+//registers on AXI4-Lite (256 bytes from address 0) and video on AXI4-Stream, both in aclk
 (* always_ready *)
 interface MipiCsi2RxBus_ifc#(numeric type n);
     interface Axi4LiteSlaveFab_ifc#(32, 32)       csr;
@@ -22,7 +18,7 @@ interface MipiCsi2RxBus_ifc#(numeric type n);
     method Bool                                   irq;
 endinterface
 
-//LP levels as plain inputs, lane l {n, p} in bits 2l+1:2l, synchronized inside; hs_enable for switchable HS termination
+//asynchronous LP levels, lane l {n, p} in bits 2l+1:2l, hs_enable for switchable HS termination
 (* always_ready *)
 interface MipiCsi2RxLp_ifc#(numeric type n);
     (* always_enabled, prefix = "" *)
@@ -36,14 +32,15 @@ interface MipiCsi2RxTopCore_ifc#(numeric type n);
     interface MipiCsi2RxBus_ifc#(n)  bus;
 endinterface
 
-module [Module] mipi_csi2_rx_top#(DphyFrontEnd_ifc#(n) phy)(MipiCsi2RxTopCore_ifc#(n)) provisos(
-    Mul#(n, 8, dw),
-    Div#(dw, 8, n),
-    Add#(n, a__, 4)
-);
+module [Module] mipi_csi2_rx_top#(DphyFrontEnd_ifc#(n) phy)(MipiCsi2RxTopCore_ifc#(n))
+    provisos(
+        Mul#(n, 8, dw),
+        Div#(dw, 8, n),
+        Add#(n, a__, 4)
+    );
     BlueCSRAccess_ifc#(32, 32, 0, MipiCsi2RxBlock_ifc#(n)) i_csrs <- create_blue_csr(mipi_csi2_rx(mipi_cfg, phy), True);
-    let                                                     i_axi  <- mkBlueCSRAXI4LiteAdapter(i_csrs.external, 1, 1);
-    MipiCsi2RxBlock_ifc#(n)                                 i_rx   = i_csrs.internal;
+    let                                                    i_axi  <- mkBlueCSRAXI4LiteAdapter(i_csrs.external, 1, 1);
+    MipiCsi2RxBlock_ifc#(n)                                i_rx    = i_csrs.internal;
 
     interface data = i_rx.data;
 
@@ -54,7 +51,10 @@ module [Module] mipi_csi2_rx_top#(DphyFrontEnd_ifc#(n) phy)(MipiCsi2RxTopCore_if
     endinterface
 endmodule
 
-function MipiCsi2RxLp_ifc#(n) mipi_csi2_rx_lp(MipiCsi2RxData_ifc#(n) rx) provisos(Mul#(n, 2, nl));
+function MipiCsi2RxLp_ifc#(n) mipi_csi2_rx_lp(MipiCsi2RxData_ifc#(n) rx)
+    provisos(
+        Mul#(n, 2, nl)
+    );
     return interface MipiCsi2RxLp_ifc;
         method Action lp(clk, data);
             rx.lp(clk, unpack(data));
@@ -76,7 +76,7 @@ interface MipiCsi2RxBytes_ifc#(numeric type n);
     interface MipiCsi2RxBus_ifc#(n) bus;
 endinterface
 
-//clock and reset ports carry the argument names
+//takes deserialized bytes from any front end, clock and reset ports carry the argument names
 (* synthesize, clock_prefix = "", reset_prefix = "", default_clock_osc = "aclk", default_reset = "aresetn" *)
 module [Module] mkMipiCsi2RxBytes#(Clock byte_clk, Reset byte_rst_n)(MipiCsi2RxBytes_ifc#(MipiLanes));
     Wire#(Vector#(MipiLanes, Bit#(8)))    w_bytes <- mkBypassWire(clocked_by byte_clk, reset_by byte_rst_n);

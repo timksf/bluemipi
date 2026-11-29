@@ -7,17 +7,17 @@ MipiCsi2Rx MIPI CSI-2 receiver
 |  |  |  | LP_GATE | [01:01] | RW | 0x1 | Lanes lock only inside LP-signalled HS bursts, once per burst. Zero searches continuously (HS only, needs a sensor without LP-11 between packets). |
 |  |  |  | BIT_REVERSE | [02:02] | RW | 0x0 | Reverses the bit order of each deserialized byte. |
 |  |  |  | AXIS_EN | [03:03] | RW | 0x1 | Feeds the AXI4-Stream output. |
-|  |  |  | LANES | [06:04] | RW | 0x2 | 1, 2 or 4 and at most the built lane count; other values use all built lanes. |
+|  |  |  | LANES | [06:04] | RW | 0x2 | 1, 2 or 4 and at most the built lane count. Other values use all built lanes. |
 | 0x08 | RX_LANE_CFG | Lane map and polarity | MAP0 | [01:00] | RW | 0x0 | Physical lane carrying logical lane 0. |
 |  |  |  | MAP1 | [03:02] | RW | 0x1 | Physical lane carrying logical lane 1. |
 |  |  |  | MAP2 | [05:04] | RW | 0x2 | Physical lane carrying logical lane 2. |
 |  |  |  | MAP3 | [07:06] | RW | 0x3 | Physical lane carrying logical lane 3. |
 |  |  |  | INVERT | [11:08] | RW | 0x0 | Per physical data lane: P and N swapped on the board. Inverts the HS bits and swaps the LP pair. |
-|  |  |  | CLK_INVERT | [12:12] | RW | 0x0 | Clock lane P and N swapped: swaps its LP pair; the HS sampling is unaffected. |
-| 0x0c | RX_LP_SETTLE | HS settle time before a lane is armed | CYCLES | [07:00] | RW | 0xc | Control clock cycles of LP-00 (after the glitch filter) before the sync search may lock. On the PA200T at 125 MHz: 10 to 60 work at 111 Mb/s, 2 to 16 at 420 and 672 Mb/s. |
+|  |  |  | CLK_INVERT | [12:12] | RW | 0x0 | Clock lane P and N swapped. Swaps its LP pair, the HS sampling is unaffected. |
+| 0x0c | RX_LP_SETTLE | HS settle time before a lane is armed | CYCLES | [07:00] | RW | 0xc | Control clock cycles of LP-00 (after the glitch filter) before the sync search may lock. Keep it shorter than the HS-zero period. |
 | 0x10 | RX_TAPS01 | Input delay of physical lanes 0 and 1 | LANE0 | [08:00] | RW | 0xd | Delay taps, loaded when changed: 7-series IDELAYE2 0 to 31 (78 ps), UltraScale+ IDELAYE3 0 to 511. |
 |  |  |  | LANE1 | [24:16] | RW | 0xd | Delay taps, loaded when changed: 7-series IDELAYE2 0 to 31 (78 ps), UltraScale+ IDELAYE3 0 to 511. |
-| 0x18 | RX_BYTE_CLK | Byte clock frequency | KHZ | [31:00] | RO | 0x0 | Byte clock cycles per millisecond; the lane rate is 8 times the frequency. |
+| 0x18 | RX_BYTE_CLK | Byte clock frequency | KHZ | [31:00] | RO | 0x0 | Byte clock cycles per millisecond. The lane rate is 8 times the frequency. |
 | 0x1c | RX_DPHY_STATE | D-PHY lane states of the physical lanes | LANE0 | [02:00] | RO | 0x0 | 0 wait for stop, 1 stop, 2 HS request, 3 HS, 4 escape. |
 |  |  |  | LANE1 | [06:04] | RO | 0x0 | 0 wait for stop, 1 stop, 2 HS request, 3 HS, 4 escape. |
 |  |  |  | CLK_HS | [16:16] | RO | 0x0 | The clock lane is not resting in LP-11. |
@@ -25,7 +25,7 @@ MipiCsi2Rx MIPI CSI-2 receiver
 |  |  |  | DT | [13:08] | RW | 0x0 | Long packets pass when their data type equals DT in the DT_MASK bits. |
 |  |  |  | DT_MASK | [21:16] | RW | 0x0 | Zero passes every data type. |
 | 0x24 | RX_EXPECT | Frame geometry checks | LINES | [15:00] | RW | 0x0 | Lines per frame, zero disables the check. |
-|  |  |  | WC | [31:16] | RW | 0x0 | Word count of every line; zero compares each with the first one of the frame. |
+|  |  |  | WC | [31:16] | RW | 0x0 | Word count of every line. Zero compares each with the first one of the frame. |
 | 0x28 | RX_IRQ_STATUS | Pending interrupt sources, write one to clear | FRAME_START | [00:00] | W1C | 0x0 | Set by the event. |
 |  |  |  | FRAME_END | [01:01] | W1C | 0x0 | Set by the event. |
 |  |  |  | ECC_ERROR | [02:02] | W1C | 0x0 | Set by the event. |

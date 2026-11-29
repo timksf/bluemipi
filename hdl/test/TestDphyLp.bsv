@@ -6,17 +6,17 @@ import Vector :: *;
 import TestHelper :: *;
 import DphyLp :: *;
 
-// LP sequences on two data lanes and the clock lane through mkDphyLp; checks arming, the SoT/EoT/escape pulses and the glitch filter.
+//LP sequences on two data lanes and the clock lane, checks arming, the pulses and the glitch filter
 (* synthesize *)
 module [Module] mkTestDphyLp(TestHelper::TestHandler);
-    DphyLp_ifc#(2)          dut     <- mkDphyLp(2);
-    Reg#(Bit#(2))           rg_clk  <- mkReg('b11);
-    Reg#(Vector#(2, Bit#(2))) rg_d  <- mkReg(replicate('b11));
+    DphyLp_ifc#(2)             dut    <- mkDphyLp(2);
+    Reg#(Bit#(2))              rg_clk <- mkReg('b11);
+    Reg#(Vector#(2, Bit#(2)))  rg_d   <- mkReg(replicate('b11));
     Reg#(Vector#(2, UInt#(8))) rg_sot <- mkReg(replicate(0));
     Reg#(Vector#(2, UInt#(8))) rg_eot <- mkReg(replicate(0));
     Reg#(Vector#(2, UInt#(8))) rg_esc <- mkReg(replicate(0));
-    Reg#(UInt#(32))         rg_err  <- mkReg(0);
-    Reg#(UInt#(8))          rg_i    <- mkReg(0);
+    Reg#(UInt#(32))            rg_err <- mkReg(0);
+    Reg#(UInt#(8))             rg_i   <- mkReg(0);
 
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_drive;

@@ -14,9 +14,8 @@ import BlueMipi :: *;
 
 /*
  * mipi_csi2_rx with a front end replaying test/data/csi2_rx.hex (csi2_stim.py) in the system clock, HS only.
- * Pass 1 forwards everything; pass 2 filters VC 0 / DT 0x2B and expects 3 lines per frame. Checks the
- * counters, last packet registers, frame check flags, the interrupt and the AXI4-Stream line count. Without
- * stats (TestMipiCsi2RxMin) the statistics registers read zero and the rest behaves the same.
+ * Pass 1 forwards everything, pass 2 filters VC 0 / DT 0x2B and expects 3 lines per frame. Without stats
+ * (TestMipiCsi2RxMin) the statistics registers read zero.
  */
 (* synthesize *)
 module [Module] mkTestMipiCsi2Rx(TestHelper::TestHandler);
@@ -45,10 +44,18 @@ module [Module] mkTestMipiCsi2RxWith#(Bool stats)(TestHelper::TestHandler);
         endmethod
     endinterface;
 
-    MipiCsi2RxCfg_t                            cfg    = MipiCsi2RxCfg_t { lp_filter: 2, ms_cycles: 1000, axis_depth: 64, taps: 0, stats: stats, debug: stats };
+    MipiCsi2RxCfg_t cfg = MipiCsi2RxCfg_t {
+        lp_filter:  2,
+        ms_cycles:  1000,
+        axis_depth: 64,
+        taps:       0,
+        stats:      stats,
+        debug:      stats
+    };
+
     BlueCSRAccess_ifc#(32, 32, 0, MipiCsi2RxBlock_ifc#(2)) i_regs <- create_blue_csr(mipi_csi2_rx(cfg, fe), False);
-    MipiCsi2RxBlock_ifc#(2)                    dut    = i_regs.internal;
-    AXI4_Stream_Rd#(16, 1)                     i_axis <- mkAXI4_Stream_Rd(2);
+    MipiCsi2RxBlock_ifc#(2)                                dut     = i_regs.internal;
+    AXI4_Stream_Rd#(16, 1)                                 i_axis <- mkAXI4_Stream_Rd(2);
 
     mkConnection(dut.data.axis, i_axis.fab);
 
@@ -63,7 +70,13 @@ module [Module] mkTestMipiCsi2RxWith#(Bool stats)(TestHelper::TestHandler);
         if(b.last) rg_lines <= rg_lines + 1;
     endrule
 
-    function Action csr_put(Bool wr, Bit#(32) addr, Bit#(32) data) = i_regs.external.request.put(BlueCSR_Req_t { wr: wr, addr: addr, wdata: data, wstrb: 'hf, prot: CSR_SECURE });
+    function Action csr_put(Bool wr, Bit#(32) addr, Bit#(32) data) = i_regs.external.request.put(BlueCSR_Req_t {
+        wr:    wr,
+        addr:  addr,
+        wdata: data,
+        wstrb: 'hf,
+        prot:  CSR_SECURE
+    });
 
     function Stmt wr(Bit#(32) addr, Bit#(32) data) = seq
         csr_put(True, addr, data);
@@ -84,6 +97,7 @@ module [Module] mkTestMipiCsi2RxWith#(Bool stats)(TestHelper::TestHandler);
     endseq;
 
     //statistics registers read zero without stats
+    //names avoid the word error, BSVTools fails a test that logs it
     function Stmt expect_stat(String name, Bit#(32) addr, Bit#(32) want) = expect_rd(name, addr, stats ? want : 0);
 
     function Stmt pass = seq
@@ -93,20 +107,20 @@ module [Module] mkTestMipiCsi2RxWith#(Bool stats)(TestHelper::TestHandler);
     endseq;
 
     Stmt s = seq
-        expect_rd("ID", 'h00, 'h43534932);
+        expect_rd("ID",           'h00, 'h43534932);
         wr('h04, 'h29);                             //enable, AXI stream, 2 lanes, no LP gating
         pass;
-        expect_stat("FRAMES",        'h50, 3);
-        expect_stat("FRAME_ENDS",    'h54, 4);
-        expect_stat("LONG",          'h58, 7);
-        expect_stat("SHORT",         'h5c, 8);
-        expect_stat("CRC_OK",        'h68, 7);
-        expect_stat("CRC_BAD",       'h6c, 0);
-        expect_stat("ECC_BAD_HDRS",  'h64, 0);
-        expect_stat("LAST_SHORT",    'h40, 'h1234_0008);
-        expect_stat("FRAME",         'h30, 'h0000_0002);
-        expect_stat("AXIS_FRAMES",   'h88, 3);
-        expect_stat("AXIS_LINES",    'h8c, 7);
+        expect_stat("FRAMES",       'h50, 3);
+        expect_stat("FRAME_ENDS",   'h54, 4);
+        expect_stat("LONG",         'h58, 7);
+        expect_stat("SHORT",        'h5c, 8);
+        expect_stat("CRC_OK",       'h68, 7);
+        expect_stat("CRC_BAD",      'h6c, 0);
+        expect_stat("ECC_BAD_HDRS", 'h64, 0);
+        expect_stat("LAST_SHORT",   'h40, 'h1234_0008);
+        expect_stat("FRAME",        'h30, 'h0000_0002);
+        expect_stat("AXIS_FRAMES",  'h88, 3);
+        expect_stat("AXIS_LINES",   'h8c, 7);
         action
             if(rg_lines != 7) begin
                 $display("ERROR: %0d stream lines, expected 7", rg_lines);
@@ -121,11 +135,11 @@ module [Module] mkTestMipiCsi2RxWith#(Bool stats)(TestHelper::TestHandler);
         wr('h2c, 'h10);
         wr('h78, 0);
         pass;
-        expect_stat("AXIS_FRAMES",   'h88, 5);
-        expect_stat("AXIS_LINES",    'h8c, 12);
-        expect_rd("FRAME_FLAGS",   'h48, 'b1110);
-        expect_stat("FRAME_FAILS",   'h78, 3);
-        expect_stat("FRAME_LINES",   'h34, 2);
+        expect_stat("AXIS_FRAMES",  'h88, 5);
+        expect_stat("AXIS_LINES",   'h8c, 12);
+        expect_rd("FRAME_FLAGS",  'h48, 'b1110);
+        expect_stat("FRAME_FAILS",  'h78, 3);
+        expect_stat("FRAME_LINES",  'h34, 2);
         action
             if(!dut.irq) begin
                 $display("ERROR: no interrupt");

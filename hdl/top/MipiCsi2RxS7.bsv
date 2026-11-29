@@ -5,7 +5,7 @@ import DphyRx7 :: *;
 import MipiCsi2RxConfig :: *;
 import MipiCsi2RxTop :: *;
 
-//7-series top: HS pins through DphyRx7 (IDELAYCTRL outside), LP levels from separate HSUL_12 pins (XAPP894)
+//7-series top, IDELAYCTRL outside, LP levels from separate HSUL_12 pins (XAPP894)
 (* always_ready *)
 interface MipiCsi2RxS7_ifc#(numeric type n);
     (* always_enabled, prefix = "" *)

@@ -11,21 +11,26 @@ import Csi2Rx :: *;
 typedef 16384 Csi2StimWords;
 
 /*
- * Replays test/data/csi2_L<n>_free.hex (lp_gate off) and then csi2_L<n>_lp.hex (lp_gate on, with LP armed
- * flags) into mkCsi2Core#(n) and prints every event after a PHASE line; csi2_stim.py --check compares the
- * log. Run with BUILDDIR=build/<name>, the stimulus path is relative to it. mkCsi2TestWith runs m of n
- * built lanes through a lane map and polarity inversion, on csi2_L<n>m<m>_*.hex, against the m lane events.
+ * Replays test/data/csi2_L<n>_free.hex (lp_gate off) and then csi2_L<n>_lp.hex (lp_gate on) into mkCsi2Core and
+ * prints every event, csi2_stim.py --check compares the log. The stimulus path is relative to BUILDDIR=build/<name>.
+ * lanes only carries the lane count n. mkCsi2TestWith runs m of n built lanes through a lane map and inversion.
  */
-//lanes only carries the lane count n
-module mkCsi2Test#(Vector#(n, Bit#(0)) lanes)(TestHelper::TestHandler) provisos(Mul#(n, 8, dw), Add#(dw, a__, 32));
+module mkCsi2Test#(Vector#(n, Bit#(0)) lanes)(TestHelper::TestHandler)
+    provisos(
+        Mul#(n, 8, dw),
+        Add#(dw, a__, 32)
+    );
     String               stem     = "../../test/data/csi2_L" + integerToString(valueOf(n)) + "_";
     Vector#(4, UInt#(2)) identity = map(fromInteger, genVector);
     let                  i_test  <- mkCsi2TestWith(lanes, valueOf(n), identity, 0, stem);
     return i_test;
 endmodule
 
-module mkCsi2TestWith#(Vector#(n, Bit#(0)) lanes, Integer m, Vector#(4, UInt#(2)) lane_map, Bit#(4) invert, String stem)(TestHelper::TestHandler) provisos(Mul#(n, 8, dw), Add#(dw, a__, 32));
-
+module mkCsi2TestWith#(Vector#(n, Bit#(0)) lanes, Integer m, Vector#(4, UInt#(2)) lane_map, Bit#(4) invert, String stem)(TestHelper::TestHandler)
+    provisos(
+        Mul#(n, 8, dw),
+        Add#(dw, a__, 32)
+    );
     Csi2Core_ifc#(n)               dut      <- mkCsi2Core(False);
     RegFile#(UInt#(14), Bit#(40))  i_free   <- mkRegFileLoad(stem + "free.hex", 0, fromInteger(valueOf(Csi2StimWords) - 1));
     RegFile#(UInt#(14), Bit#(40))  i_lp     <- mkRegFileLoad(stem + "lp.hex", 0, fromInteger(valueOf(Csi2StimWords) - 1));
@@ -46,7 +51,14 @@ module mkCsi2TestWith#(Vector#(n, Bit#(0)) lanes, Integer m, Vector#(4, UInt#(2)
         end
         dut.raw(bytes);
         dut.armed(armed);
-        dut.cfg(Csi2CoreCfg_t { enable: rg_run, bit_reverse: False, lp_gate: rg_lp, lanes: fromInteger(m), lane_map: lane_map, invert: invert });
+        dut.cfg(Csi2CoreCfg_t {
+            enable:      rg_run,
+            bit_reverse: False,
+            lp_gate:     rg_lp,
+            lanes:       fromInteger(m),
+            lane_map:    lane_map,
+            invert:      invert
+        });
         if(rg_run) rg_cycle <= rg_cycle + 1;
     endrule
 
@@ -63,11 +75,11 @@ module mkCsi2TestWith#(Vector#(n, Bit#(0)) lanes, Integer m, Vector#(4, UInt#(2)
                 Bit#(32) v = zeroExtend(pack(d));
                 if(m == 1)      $display("P %02x %0d %0d", v[7:0], p.count, p.last ? 1 : 0);
                 else if(m == 2) $display("P %04x %0d %0d", v[15:0], p.count, p.last ? 1 : 0);
-                else                     $display("P %08x %0d %0d", v, p.count, p.last ? 1 : 0);
+                else            $display("P %08x %0d %0d", v, p.count, p.last ? 1 : 0);
             end
             tagged LongEnd .ok: $display("L %0d", ok ? 1 : 0);
             tagged EccError .x: $display("E %06x", x);
-            tagged LaneTimeout:    $display("T");
+            tagged LaneTimeout: $display("T");
             tagged EotAbort:    $display("A");
             default:            noAction;
         endcase

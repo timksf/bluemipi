@@ -11,7 +11,7 @@ import TestHelper :: *;
 import Csi2Rx :: *;
 import Csi2Axis :: *;
 
-// Frame start and two 5-byte lines (DT 0x2B) through mkCsi2AxisOut#(2); checks data, keep, last, user and id of all six beats.
+//frame start and two 5-byte lines (DT 0x2B) on two lanes, checks all six beats
 (* synthesize *)
 module [Module] mkTestCsi2Axis(TestHelper::TestHandler);
     FIFOF#(Csi2Out_t#(2))  f_in    <- mkSizedFIFOF(16);

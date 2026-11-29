@@ -8,14 +8,6 @@ import BlueXilinx :: *;
 
 import DphyFrontEnd :: *;
 
-/*
- * D-PHY high-speed receive front end for n data lanes on 7-series HR banks (XAPP894 circuit).
- * clk_p/clk_n -> IBUFDS -> BUFIO (ISERDESE2 CLK/CLKB) and BUFR /4 (byte clock, CLKDIV).
- * Lane pads -> IBUFDS -> IDELAYE2 (VAR_LOAD) -> ISERDESE2 DDR 1:8. The clock lane must run
- * continuously. Everything after the pads is in clk_byte; bytes carry the first received bit in bit 0.
- * The current reset holds the ISERDESE2 in reset, sixteen byte clocks more after it is released. The LP
- * levels come from separate HSUL_12 pins (XAPP894), outside this module. Taps above 31 saturate.
- */
 (* always_ready *)
 interface DphyRx7_ifc#(numeric type n);
     //pads, in the clock-lane pad clock
@@ -24,6 +16,12 @@ interface DphyRx7_ifc#(numeric type n);
     interface DphyFrontEnd_ifc#(n) fe;
 endinterface
 
+/*
+ * D-PHY high-speed receive front end for n data lanes on 7-series HR banks (XAPP894 circuit).
+ * clk_p/clk_n -> IBUFDS -> BUFIO (ISERDESE2 CLK/CLKB) and BUFR /4 (byte clock, CLKDIV).
+ * Lane pads -> IBUFDS -> IDELAYE2 (VAR_LOAD) -> ISERDESE2 DDR 1:8. The clock lane must run continuously.
+ * The LP levels come from separate HSUL_12 pins outside this module.
+ */
 module mkDphyRx7#(Clock clk_p, Clock clk_n)(DphyRx7_ifc#(n));
     Integer lanes = valueOf(n);
 
@@ -38,7 +36,7 @@ module mkDphyRx7#(Clock clk_p, Clock clk_n)(DphyRx7_ifc#(n));
     Clock clk_div  <- bufr_clock("4", clk_hs);
     Reset rst_div  <- mkAsyncReset(4, rst_sys, clk_div);
 
-    //lane pads arrive in the clock-lane pad clock, the buffered levels are only wires into the IDELAYE2
+    //the pads arrive in the clock-lane pad clock, the buffered levels are only wires into the IDELAYE2
     Vector#(n, Wire#(Bit#(1)))       w_p       <- replicateM(mkDWire(0, clocked_by clk_p, reset_by noReset));
     Vector#(n, Wire#(Bit#(1)))       w_n       <- replicateM(mkDWire(0, clocked_by clk_p, reset_by noReset));
     Vector#(n, ReadOnly#(Bit#(1)))   i_lanes   = newVector;
@@ -53,6 +51,7 @@ module mkDphyRx7#(Clock clk_p, Clock clk_n)(DphyRx7_ifc#(n));
 
     Reg#(UInt#(5))                   rg_settle <- mkReg(16, clocked_by clk_div, reset_by rst_div);
 
+    //the deserializers stay in reset for sixteen byte clocks after the byte clock reset is released
     rule r_settle (rg_settle != 0);
         rg_settle <= rg_settle - 1;
         i_ser_rst.assertReset;

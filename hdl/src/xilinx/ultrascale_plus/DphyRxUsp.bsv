@@ -8,13 +8,6 @@ import BlueXilinx :: *;
 
 import DphyFrontEnd :: *;
 
-/*
- * D-PHY receive front end for n data lanes on UltraScale+ HP banks (I/O standard MIPI_DPHY_DCI, e.g. the Kria camera
- * connectors). Every pair goes through IBUFDS_DPHY, which has the HS receiver and both LP receivers on the same pins:
- * clock lane HSRX_O -> BUFGCE (ISERDESE3 CLK, CLK_B inverted) and BUFGCE_DIV /4 (byte clock, CLKDIV); data lane
- * HSRX_O -> IDELAYE3 (COUNT, VAR_LOAD) -> ISERDESE3 DDR 1:8. The LP levels leave for the receiver's lp method, and its
- * hs_enable and clk_hs_enable switch each HS receiver and its termination. Not yet tested on hardware.
- */
 (* always_ready *)
 interface DphyRxUsp_ifc#(numeric type n);
     //pads, in the clock-lane pad clock
@@ -24,21 +17,27 @@ interface DphyRxUsp_ifc#(numeric type n);
     method Bit#(2)             lp_clk;      //asynchronous LP levels {n, p}
     method Vector#(n, Bit#(2)) lp_data;
     (* always_enabled *)
-    method Action              hs_enable(Bool clk, Vector#(n, Bool) data);     //current clock, from the receiver
+    method Action              hs_enable(Bool clk, Vector#(n, Bool) data);     //from the receiver, switches the HS termination
 endinterface
 
+/*
+ * D-PHY receive front end for n data lanes on UltraScale+ HP banks (MIPI_DPHY_DCI), not yet tested on hardware.
+ * IBUFDS_DPHY has the HS receiver and both LP receivers of a pair on the same pins.
+ * Clock lane HSRX_O -> BUFGCE (ISERDESE3 CLK, CLK_B inverted) and BUFGCE_DIV /4 (byte clock, CLKDIV).
+ * Data lane HSRX_O -> IDELAYE3 (COUNT, VAR_LOAD) -> ISERDESE3 DDR 1:8.
+ */
 module mkDphyRxUsp#(Clock clk_p, Clock clk_n)(DphyRxUsp_ifc#(n));
     Integer lanes = valueOf(n);
 
     Reset rst_ctl <- exposeCurrentReset;
 
-    //HS enables from the receiver, registered, to the asynchronous HSRX_DISABLE pins
+    //HS enables to the asynchronous HSRX_DISABLE pins
     Reg#(Bool)                       rg_clk_en  <- mkReg(False);
     Reg#(Vector#(n, Bool))           rg_data_en <- mkReg(replicate(False));
     ReadOnly#(Bool)                  i_clk_en   <- mkNullCrossingWire(noClock, rg_clk_en);
     ReadOnly#(Vector#(n, Bool))      i_data_en  <- mkNullCrossingWire(noClock, rg_data_en);
 
-    //clock lane: full-rate clock for the deserializers and the byte clock, both global buffers on the same source
+    //deserializer and byte clock, both global buffers on the same source
     BUFGCE_Config cfg_bufg = defaultValue;
     cfg_bufg.p_SIM_DEVICE = "ULTRASCALE_PLUS";
 
@@ -49,7 +48,7 @@ module mkDphyRxUsp#(Clock clk_p, Clock clk_n)(DphyRxUsp_ifc#(n));
     Clock                            clk_div   <- bufgce_div_clock(4, clk_hs);
     Reset                            rst_div   <- mkAsyncReset(4, rst_ctl, clk_div);
 
-    //data lanes: the pads arrive in the clock-lane pad clock, the HS output is only a wire into the IDELAYE3
+    //the pads arrive in the clock-lane pad clock, the HS output is only a wire into the IDELAYE3
     Vector#(n, Wire#(Bit#(1)))       w_p       <- replicateM(mkDWire(0, clocked_by clk_p, reset_by noReset));
     Vector#(n, Wire#(Bit#(1)))       w_n       <- replicateM(mkDWire(0, clocked_by clk_p, reset_by noReset));
     Vector#(n, IBUFDS_DPHY_ifc)      i_bufs    = newVector;

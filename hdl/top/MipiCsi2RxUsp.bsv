@@ -7,7 +7,7 @@ import DphyRxUsp :: *;
 import MipiCsi2RxConfig :: *;
 import MipiCsi2RxTop :: *;
 
-//UltraScale+ top: HS and LP share the pins (MIPI_DPHY_DCI) through DphyRxUsp, which also switches the HS termination
+//UltraScale+ top, HS and LP share the pins (MIPI_DPHY_DCI)
 (* always_ready *)
 interface MipiCsi2RxUsp_ifc#(numeric type n);
     (* always_enabled, prefix = "" *)
@@ -21,7 +21,6 @@ module [Module] mkMipiCsi2RxUsp#(Clock mipi_clk_p, Clock mipi_clk_n)(MipiCsi2RxU
     DphyRxUsp_ifc#(MipiLanes)         i_phy <- mkDphyRxUsp(mipi_clk_p, mipi_clk_n);
     MipiCsi2RxTopCore_ifc#(MipiLanes) i_rx  <- mipi_csi2_rx_top(i_phy.fe);
 
-    //LP levels in, HS enables out, both in aclk
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_lp;
         i_rx.data.lp(i_phy.lp_clk, i_phy.lp_data);

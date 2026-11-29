@@ -6,7 +6,7 @@ import DphyFrontEnd :: *;
 import DphyLp :: *;
 import MipiCsi2Rx :: *;
 
-//single import for users: the CSI-2 receiver, its parts and the front end interface; front ends are imported separately
+//single import for users, front ends are imported separately
 export Csi2Rx :: *;
 export Csi2Axis :: *;
 export DphyFrontEnd :: *;

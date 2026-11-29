@@ -3,7 +3,7 @@
 ![Block diagram](figures/block-diagram.drawio.svg)
 
     HS pads -> front end (DphyFrontEnd_ifc, byte clock)        DphyRx7: IBUFDS -> IDELAYE2 -> ISERDESE2 1:8, BUFIO/BUFR /4
-            -> Csi2Rx.mkCsi2Core#(n) (byte clock)               lane map, sync search, lock/deskew, header, ECC, decode, CRC
+            -> Csi2Rx.mkCsi2Core (byte clock)                  lane map, sync search, lock/deskew, header, ECC, decode, CRC
             -> SyncBRAMFIFO -> classify -> frame checks, VC/DT filter -> Csi2AxisOut -> AXI4-Stream video
                                         -> decoded: every event, no backpressure
     LP levels -> DphyLp (control clock)                         stop / HS request / HS / escape per lane, armed -> core
@@ -37,7 +37,7 @@
 
 ## Packet core
 
-`mkCsi2Core#(n)` is a rigid pipeline of short stage rules, each register written by one stage:
+`mkCsi2Core` is a rigid pipeline of short stage rules, each register written by one stage:
 
 1. Input: logical lane l from physical lane `lane_map[l]`, polarity, bit order.
 2. Sync search per lane: a zero byte followed by 0xB8 at any bit offset in a window of four bytes.
