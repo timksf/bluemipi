@@ -1,4 +1,4 @@
-MipiCsi2Rx MIPI CSI-2 receiver
+Csi2Rx MIPI CSI-2 receiver
 
 | Address | Register | Register Description | Field | Bits | Access | Reset | Field Description |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -42,7 +42,7 @@ MipiCsi2Rx MIPI CSI-2 receiver
 |  |  |  | LANE_TIMEOUT | [05:05] | RW | 0x0 | Enables the source. |
 |  |  |  | EOT_ABORT | [06:06] | RW | 0x0 | Enables the source. |
 |  |  |  | OVERFLOW | [07:07] | RW | 0x0 | Enables the source. |
-| 0x48 | RX_FRAME_ERROR | Frame check failures, write one to clear | FS_IN_FRAME | [00:00] | W1C | 0x0 | Frame start before the frame end of the previous frame. |
+| 0x48 | RX_FRAME_CHECK | Frame check failures, write one to clear | FS_IN_FRAME | [00:00] | W1C | 0x0 | Frame start before the frame end of the previous frame. |
 |  |  |  | FE_NO_FS | [01:01] | W1C | 0x0 | Frame end without a frame start. |
 |  |  |  | LINE_COUNT | [02:02] | W1C | 0x0 | Frame end after a line count other than EXPECT.LINES. |
 |  |  |  | LINE_LENGTH | [03:03] | W1C | 0x0 | Line with a word count other than EXPECT.WC or the first line of the frame. |

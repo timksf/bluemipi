@@ -6,7 +6,7 @@ import StmtFSM :: *;
 import Vector :: *;
 
 import TestHelper :: *;
-import Csi2Rx :: *;
+import Csi2Core :: *;
 
 typedef 16384 Csi2StimWords;
 
@@ -51,7 +51,7 @@ module mkCsi2TestWith#(Vector#(n, Bit#(0)) lanes, Integer m, Vector#(4, UInt#(2)
         end
         dut.raw(bytes);
         dut.armed(armed);
-        dut.cfg(Csi2CoreCfg_t {
+        dut.settings(Csi2CoreSettings_t {
             enable:      rg_run,
             bit_reverse: False,
             lp_gate:     rg_lp,

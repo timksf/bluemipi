@@ -3,17 +3,17 @@ package DocMipi;
 import BlueCSRCore :: *;
 import BlueCSRExport :: *;
 
-import MipiCsi2Rx :: *;
+import Csi2RxRegs :: *;
 
 //the full register map (two lanes, statistics on) as Markdown for docs/registers.md
-module [BlueCSRCtx_t#(32, 32)] doc_mipi_csi2_rx_regs(MipiCsi2RxRegs_ifc#(2));
-    let i_regs <- mipi_csi2_rx_regs(13, True);
+module [BlueCSRCtx_t#(32, 32)] doc_csi2_rx_regs(Csi2RxRegs_ifc#(2));
+    let i_regs <- csi2_rx_regs(13, True);
     return i_regs;
 endmodule
 
 (* synthesize *)
 module [Module] mkDocMipi(Empty);
-    RegMapDoc_t#(32) doc <- doc_blue_csr_markdown(doc_mipi_csi2_rx_regs);
+    RegMapDoc_t#(32) doc <- doc_blue_csr_markdown(doc_csi2_rx_regs);
 
     rule r_write;
         File fh <- $fopen("registers.md", "w");

@@ -1,541 +1,384 @@
 package Csi2Rx;
 
-import ConfigReg :: *;
+import BRAMFIFO :: *;
+import Clocks :: *;
 import FIFOF :: *;
 import Vector :: *;
+import AXI4_Stream :: *;
+
+import Ctrl :: *;
+import Csi2Axis :: *;
+import Csi2Core :: *;
+import DphyFrontEnd :: *;
+import DphyLp :: *;
+
+typedef struct {
+    Integer  lp_filter;         //LP glitch filter, control clock cycles
+    Integer  ms_cycles;         //control clock cycles per millisecond, for the byte clock measurement
+    Integer  axis_depth;        //AXI4-Stream FIFO, events
+    UInt#(9) taps;              //input delay after reset
+    Bool     stats;             //counters and last packet registers in the map
+    Bool     debug;             //lane timeout snapshot on data.timeout
+} Csi2RxCfg_t;
 
 typedef struct {
     Bool                 enable;
-    Bool                 bit_reverse;   //for a SERDES with the first bit in bit 7
-    Bool                 lp_gate;       //lock only inside LP-signalled HS bursts
-    UInt#(3)             lanes;         //active lanes, 1, 2 or 4 and at most n, other values use all n
+    Bool                 lp_gate;
+    Bool                 bit_reverse;
+    UInt#(3)             lanes;
     Vector#(4, UInt#(2)) lane_map;      //logical lane l is physical lane lane_map[l]
-    Bit#(4)              invert;        //per physical lane, P and N swapped
-} Csi2CoreCfg_t deriving(Bits, Eq, FShow);
+    Bit#(4)              invert;        //per physical data lane, P and N swapped
+    Bool                 clk_invert;
+    UInt#(8)             settle;        //LP-00 cycles before a lane is armed
+    Vector#(n, UInt#(9)) taps;
+    Bool                 axis_en;
+    Bit#(4)              vc_en;         //filter, virtual channels
+    Bit#(6)              dt;            //filter, long packets with (data type ^ dt) & dt_mask == 0
+    Bit#(6)              dt_mask;
+    UInt#(16)            exp_lines;     //frame check, lines per frame, 0 off
+    Bit#(16)             exp_wc;        //frame check, line length, 0 compares with the first line
+} Csi2RxSettings_t#(numeric type n) deriving(Bits, Eq, FShow);
 
+//one decoded event, classified
 typedef struct {
-    Bit#(2)  vc;
-    Bit#(6)  dt;
-    Bit#(16) wc;                //word count of long packets, data field of short packets
-    Bool     corrected;         //the header ECC corrected one bit
-} Csi2Header_t deriving(Bits, Eq, FShow);
+    Bool             header;            //accepted header, with corrected, vc, dt and wc
+    Bool             corrected;
+    Bit#(2)          vc;
+    Bit#(6)          dt;
+    Bit#(16)         wc;
+    Maybe#(Bool)     crc;               //end of a long packet, True when the CRC matched
+    Maybe#(Bit#(24)) ecc_error;         //rejected header bytes
+    Bool             lane_timeout;
+    Bool             eot_abort;
+} Csi2Strobes_t deriving(Bits, Eq, FShow);
 
-//data types, short packets are below 0x10
-function Bool csi2_is_frame_start(Bit#(6) dt) = dt == 'h00;
-function Bool csi2_is_frame_end(Bit#(6) dt)   = dt == 'h01;
-function Bool csi2_is_long(Bit#(6) dt)        = dt >= 'h10;
-
-typedef UInt#(TLog#(TAdd#(n, 1))) Csi2Count_t#(numeric type n);
-
-typedef struct {
-    Vector#(n, Bit#(8)) data;   //data[0] is the first byte
-    Csi2Count_t#(n)     count;  //valid bytes from data[0], 1 to n
-    Bool                last;
-} Csi2Payload_t#(numeric type n) deriving(Bits, Eq, FShow);
-
-//sync search state at a lane timeout, for debugging
-typedef struct {
-    Vector#(n, Bit#(32)) win;      //window per lane, bit 0 the earliest
-    Vector#(n, Bool)     locked;   //lanes locked in the previous cycle
-    Vector#(n, UInt#(3)) offs;     //their bit offsets
-    Vector#(n, Bool)     armed;
-    UInt#(16)            since;    //byte clocks since lane 0 was armed, saturating
-} Csi2Timeout_t#(numeric type n) deriving(Bits, Eq, FShow);
-
-typedef union tagged {
-    Csi2Header_t        Header;     //every accepted header, long and short
-    Csi2Payload_t#(n)   Payload;
-    Bool                LongEnd;    //CRC matched
-    Bit#(24)            EccError;   //uncorrectable header bytes {wc, di}
-    void                LaneTimeout;    //some lanes locked without the others
-    void                EotAbort;   //the burst ended inside a packet
-    Vector#(n, Bit#(8)) Raw;        //mapped lane bytes while capturing
-} Csi2Out_t#(numeric type n) deriving(Bits, Eq, FShow);
-
-//header ECC, Hamming code over {wc hi, wc lo, di}
-function Bit#(6) csi2_ecc(Bit#(24) d);
-    Bit#(6) p = 0;
-    p[0] = d[0] ^ d[1] ^ d[2] ^ d[4] ^ d[5] ^ d[7] ^ d[10] ^ d[11] ^ d[13] ^ d[16] ^ d[20] ^ d[21] ^ d[22] ^ d[23];
-    p[1] = d[0] ^ d[1] ^ d[3] ^ d[4] ^ d[6] ^ d[8] ^ d[10] ^ d[12] ^ d[14] ^ d[17] ^ d[20] ^ d[21] ^ d[22] ^ d[23];
-    p[2] = d[0] ^ d[2] ^ d[3] ^ d[5] ^ d[6] ^ d[9] ^ d[11] ^ d[12] ^ d[15] ^ d[18] ^ d[20] ^ d[21] ^ d[22];
-    p[3] = d[1] ^ d[2] ^ d[3] ^ d[7] ^ d[8] ^ d[9] ^ d[13] ^ d[14] ^ d[15] ^ d[19] ^ d[20] ^ d[21] ^ d[23];
-    p[4] = d[4] ^ d[5] ^ d[6] ^ d[7] ^ d[8] ^ d[9] ^ d[16] ^ d[17] ^ d[18] ^ d[19] ^ d[20] ^ d[22] ^ d[23];
-    p[5] = d[10] ^ d[11] ^ d[12] ^ d[13] ^ d[14] ^ d[15] ^ d[16] ^ d[17] ^ d[18] ^ d[19] ^ d[21] ^ d[22] ^ d[23];
-    return p;
-endfunction
-
-//error pattern of an ECC syndrome, Invalid when more than one bit is wrong
-//a flipped parity bit leaves the data intact
-function Maybe#(Bit#(24)) csi2_ecc_fix(Bit#(6) syndrome);
-    Maybe#(Bit#(24)) r = tagged Invalid;
-    if(syndrome == 0) r = tagged Valid 0;
-    for(Integer i = 0; i < 24; i = i + 1) begin
-        Bit#(24) e = 0;
-        e[i] = 1;
-        if(csi2_ecc(e) == syndrome) r = tagged Valid e;
-    end
-    for(Integer i = 0; i < 6; i = i + 1)
-        if(syndrome == (1 << i)) r = tagged Valid 0;
-    return r;
-endfunction
-
-//CRC-16 x^16+x^12+x^5+1, LSB first, start value 0xFFFF
-function Bit#(16) csi2_crc_byte(Bit#(16) crc, Bit#(8) b);
-    for(Integer i = 0; i < 8; i = i + 1) begin
-        Bit#(1) x = crc[0] ^ b[i];
-        crc = crc >> 1;
-        if(x == 1) crc = crc ^ 'h8408;
-    end
-    return crc;
-endfunction
-
-//bit offset of a zero byte followed by the sync byte, bit 0 the earliest
-function Maybe#(UInt#(3)) csi2_find_sync(Bit#(24) w);
-    Maybe#(UInt#(3)) r = tagged Invalid;
-    for(Integer k = 7; k >= 0; k = k - 1) begin
-        Bit#(8) zero = w[k + 7:k];
-        Bit#(8) sync = w[k + 15:k + 8];
-        if(zero == 0 && sync == 'hb8) r = tagged Valid fromInteger(k);
-    end
-    return r;
-endfunction
-
-//lock -> header assembly
-typedef struct {
-    Vector#(n, Bit#(8)) data;
-    Bool                first;      //first word after the lanes aligned
-} Csi2Word_t#(numeric type n) deriving(Bits, Eq, FShow);
-
-typedef union tagged {
-    void           AlignNone;
-    Csi2Word_t#(n) AlignWord;
-    void           AlignLost;       //the burst ended while aligned
-} Csi2AlignSlot_t#(numeric type n) deriving(Bits, Eq, FShow);
-
-//header assembly -> syndrome -> decode
-typedef union tagged {
-    void                       PktNone;
-    Tuple2#(Bit#(24), Bit#(8)) PktHeader;   //{wc, di} and the ECC byte
-    Tuple2#(Bit#(24), Bit#(6)) PktChecked;  //{wc, di} and the syndrome
-    Vector#(n, Bit#(8))        PktBody;     //every word after the header
-    Bool                       PktLost;     //the burst ended inside a packet, True inside its header
-} Csi2PktSlot_t#(numeric type n) deriving(Bits, Eq, FShow);
-
-//decode -> CRC, a classified body word
-typedef struct {
-    Vector#(n, Bit#(8)) data;
-    Bit#(n)             payload;    //payload bytes
-    Maybe#(UInt#(2))    crc_lo;     //lane of the first CRC byte
-    Maybe#(UInt#(2))    crc_hi;     //lane of the second CRC byte, ends the packet
-    Bool                last;       //the last payload bytes
-} Csi2BodyWord_t#(numeric type n) deriving(Bits, Eq, FShow);
-
-typedef union tagged {
-    void               DecNone;
-    Csi2Out_t#(n)      DecEvent;    //Header, EccError or EotAbort
-    Csi2BodyWord_t#(n) DecBody;
-} Csi2DecSlot_t#(numeric type n) deriving(Bits, Eq, FShow);
-
-//CRC -> output, the verdict follows a cycle after a payload word that ends its packet
-typedef struct {
-    Maybe#(Csi2Out_t#(n)) ev;
-    Maybe#(Bool)          long_end;
-} Csi2CrcSlot_t#(numeric type n) deriving(Bits, Eq, FShow);
-
-Csi2CrcSlot_t#(n) csi2_crc_none = Csi2CrcSlot_t {
-    ev:       tagged Invalid,
-    long_end: tagged Invalid
+Csi2Strobes_t csi2_no_strobes = Csi2Strobes_t {
+    header:       False,
+    corrected:    False,
+    vc:           0,
+    dt:           0,
+    wc:           0,
+    crc:          tagged Invalid,
+    ecc_error:    tagged Invalid,
+    lane_timeout: False,
+    eot_abort:    False
 };
 
+//strobes, and the lane states as levels
+typedef struct {
+    Csi2Strobes_t               packet;
+    Bit#(4)                     frame_error;        //frame start in a frame, frame end without start, line count, line length
+    Maybe#(UInt#(16))           frame_lines;        //at the frame end of a checked frame
+    Bool                        overflow;           //an event was dropped in the byte clock domain
+    Bool                        axis_drop;
+    Bool                        axis_frame;
+    Bool                        axis_line;
+    Maybe#(UInt#(16))           axis_frame_lines;   //lines of the previous frame, at the next frame start
+    Maybe#(UInt#(32))           byte_khz;           //once per millisecond
+    Bool                        hs_burst;           //physical lane 0 starts an HS burst
+    Bool                        escape;
+    Vector#(n, DphyLaneState_t) lane_state;
+    Bool                        clk_hs;
+} Csi2RxEvents_t#(numeric type n) deriving(Bits, Eq, FShow);
+
+typedef Ctrl_ifc#(Csi2RxSettings_t#(n), Csi2RxEvents_t#(n))     Csi2RxCtrl_ifc#(numeric type n);
+typedef CtrlRegs_ifc#(Csi2RxSettings_t#(n), Csi2RxEvents_t#(n)) Csi2RxCtrlRegs_ifc#(numeric type n);
+
+typedef struct {
+    Csi2CoreSettings_t   core;
+    Vector#(n, UInt#(9)) taps;
+    Bool                 raw;   //a change starts a raw capture
+} Csi2ByteSettings_t#(numeric type n) deriving(Bits, Eq);
+
+typedef struct {
+    UInt#(32) cycles;                   //free-running byte clock count
+    UInt#(16) overflows;
+} Csi2ByteStatus_t deriving(Bits, Eq);
+
 (* always_ready *)
-interface Csi2Core_ifc#(numeric type n);
+interface Csi2RxData_ifc#(numeric type n);
     (* always_enabled *)
-    method Action                    raw(Vector#(n, Bit#(8)) bytes);
-    (* always_enabled *)
-    method Action                    cfg(Csi2CoreCfg_t c);
-    (* always_enabled *)
-    method Action                    armed(Vector#(n, Bool) a);     //per lane, inside an LP-signalled HS burst
-    method Action                    capture_raw;                   //the next 1024 cycles also leave as Raw
-    method Bool                      overflow;                      //an output word was dropped this cycle
-    method Maybe#(Csi2Timeout_t#(n)) timeout;                       //only with snapshot
-    interface FIFOF#(Csi2Out_t#(n))  out;
+    method Action                    lp(Bit#(2) clk, Vector#(n, Bit#(2)) data);     //asynchronous LP levels {n, p} per physical lane
+    method Vector#(n, Bool)          hs_enable;                                     //per physical lane in an HS burst
+    method Bool                      clk_hs_enable;                                 //the clock lane reads LP-00 or HS
+    method Action                    capture_raw;                                   //the next 1024 byte clocks also leave as Raw events
+    method Maybe#(Csi2Event_t#(n))   decoded;                                       //every event, no backpressure
+    method Maybe#(Csi2Timeout_t#(n)) timeout;                                       //lane timeout snapshot, only with debug
+    interface AXI4_Stream_Wr_Fab#(TMul#(n, 8), 1) axis;
+endinterface
+
+interface Csi2Rx_ifc#(numeric type n);
+    interface Csi2RxData_ifc#(n) data;
+    interface Csi2RxCtrl_ifc#(n) ctrl;
 endinterface
 
 /*
- * CSI-2 packet core for 1, 2 or 4 data lanes in the byte clock. Each cycle takes one deserialized byte per lane,
- * the first bit in bit 0. Seven pipeline stages (docs/receiver.md) lock and deskew the lanes and decode the packets.
- * The link cannot be stalled, so a full output drops the word and pulses overflow. snapshot builds the timeout output.
+ * CSI-2 receiver for up to n D-PHY data lanes behind a front end. mkCsi2Core (byte clock) -> SyncBRAMFIFO ->
+ * control clock: classify -> frame checks and VC/DT filter -> AXI4-Stream. It keeps no software visible state,
+ * the registers are csi2_rx_regs.
  */
-module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
-    if(valueOf(n) != 1 && valueOf(n) != 2 && valueOf(n) != 4)
-        errorM("mkCsi2Core: 1, 2 or 4 lanes");
-
+module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
+    provisos(
+        Mul#(n, 8, dw),
+        Div#(dw, 8, n),
+        Add#(n, a__, 4)
+    );
     Integer lanes = valueOf(n);
 
-    Wire#(Vector#(n, Bit#(8)))         w_raw      <- mkBypassWire;
-    Wire#(Csi2CoreCfg_t)               w_cfg      <- mkBypassWire;
-    Wire#(Vector#(n, Bool))            w_armed    <- mkBypassWire;
-    PulseWire                          pw_capture <- mkPulseWire;
+    Clock clk_ctl  <- exposeCurrentClock;
+    Reset rst_ctl  <- exposeCurrentReset;
+    Clock clk_byte = phy.clk_byte;
+    Reset rst_byte = phy.rst_byte;
 
-    //configuration, registered once
-    Reg#(Bool)                         rg_enable  <- mkReg(False);
-    Reg#(Bool)                         rg_lp_gate <- mkReg(False);
-    Reg#(Vector#(n, Bool))             rg_on      <- mkReg(replicate(False));  //active logical lanes
-    Reg#(UInt#(3))                     rg_m       <- mkReg(1);                 //active lanes
+    //byte clock, _x registers cross between the clocks
+    Csi2Core_ifc#(n)                   i_core        <- mkCsi2Core(cfg.debug, clocked_by clk_byte, reset_by rst_byte);
+    Reg#(Csi2ByteSettings_t#(n))       rg_settings_x <- mkSyncReg(unpack(0), clk_ctl, rst_ctl, clk_byte);
+    Reg#(Csi2ByteStatus_t)             rg_stat_x     <- mkSyncReg(unpack(0), clk_byte, rst_byte, clk_ctl);
+    SyncFIFOIfc#(Csi2Event_t#(n))      f_cross       <- mkSyncBRAMFIFO(512, clk_byte, rst_byte, clk_ctl, rst_ctl);
+    Vector#(n, SyncBitIfc#(Bit#(1)))   i_armed_x     <- replicateM(mkSyncBit(clk_ctl, rst_ctl, clk_byte));
+    Reg#(Maybe#(Vector#(n, UInt#(9)))) rg_taps       <- mkReg(tagged Invalid, clocked_by clk_byte, reset_by rst_byte);
+    Reg#(Bool)                         rg_byte_raw   <- mkReg(False, clocked_by clk_byte, reset_by rst_byte);
+    Reg#(UInt#(32))                    rg_cycles     <- mkReg(0,     clocked_by clk_byte, reset_by rst_byte);
+    Reg#(UInt#(16))                    rg_byte_ovf   <- mkReg(0,     clocked_by clk_byte, reset_by rst_byte);
 
-    //stages 1 and 2: input, sync search
-    Reg#(Vector#(n, Bit#(8)))          rg_bytes   <- mkReg(replicate(0));
-    Reg#(Vector#(n, Bool))             rg_arm1    <- mkReg(replicate(False));
-    Reg#(Vector#(n, Bit#(24)))         rg_hist    <- mkReg(replicate(0));
-    Reg#(Vector#(n, Bit#(32)))         rg_win     <- mkReg(replicate(0));
-    Reg#(Vector#(n, Maybe#(UInt#(3)))) rg_found   <- mkReg(replicate(tagged Invalid));
-    Reg#(Vector#(n, Bool))             rg_arm2    <- mkReg(replicate(False));
+    //control clock
+    Reg#(Csi2RxSettings_t#(n))         rg_settings   <- mkReg(unpack(0));
+    DphyLp_ifc#(n)                     i_lp          <- mkDphyLp(cfg.lp_filter);
+    Reg#(Bool)                         rg_raw        <- mkReg(False);
+    Reg#(UInt#(32))                    rg_ms         <- mkReg(0);
+    Reg#(UInt#(32))                    rg_cyc_ms     <- mkReg(0);
+    Reg#(UInt#(16))                    rg_ovf_was    <- mkReg(0);
+    Reg#(Maybe#(UInt#(32)))            rg_khz        <- mkReg(tagged Invalid);
+    Reg#(Bool)                         rg_ovf        <- mkReg(False);
 
-    //stage 3: lock and deskew
-    Reg#(Vector#(n, Maybe#(UInt#(3)))) rg_lock    <- mkReg(replicate(tagged Invalid));   //sync offset
-    Reg#(Vector#(n, Bool))             rg_early   <- mkReg(replicate(False));            //locked a byte before the slowest lane
-    Reg#(Vector#(n, Bool))             rg_used    <- mkReg(replicate(False));            //the burst already delivered a packet
-    Reg#(Bool)                         rg_aligned <- mkReg(False);
-    Reg#(Bool)                         rg_first   <- mkReg(False);
-    Reg#(Bool)                         rg_waiting <- mkReg(False);
-    Reg#(UInt#(16))                    rg_since   <- mkReg(0);
-    Reg#(Csi2AlignSlot_t#(n))          rg_align   <- mkReg(tagged AlignNone);
-    FIFOF#(Bit#(0))                    f_timeout  <- mkUGFIFOF1;                         //a timeout waiting for the output
-    Reg#(Maybe#(Csi2Timeout_t#(n)))    rg_snap    <- mkReg(tagged Invalid);
+    //stage 1: classify
+    RWire#(Csi2Event_t#(n))            w_event       <- mkRWire;
+    Reg#(Csi2Strobes_t)                rg_pkt        <- mkReg(csi2_no_strobes);
+    Reg#(Bool)                         rg_vc_on      <- mkReg(False);           //the header's channel is enabled
+    Reg#(Bool)                         rg_pass       <- mkReg(False);           //the current long packet passes the filter
+    Reg#(Maybe#(Csi2Event_t#(n)))      rg_fwd        <- mkReg(tagged Invalid);
 
-    //stages 4 and 5: header assembly, syndrome
-    Reg#(Bool)                         rg_in_hdr  <- mkReg(False);
-    Reg#(Bool)                         rg_in_body <- mkReg(False);
-    Reg#(Bit#(3))                      rg_hpos    <- mkReg(0);
-    Reg#(Vector#(3, Bit#(8)))          rg_hdr     <- mkReg(replicate(0));
-    Reg#(Csi2PktSlot_t#(n))            rg_pkt     <- mkReg(tagged PktNone);
-    Reg#(Csi2PktSlot_t#(n))            rg_chk     <- mkReg(tagged PktNone);
+    //stage 2: frame checks and the AXI4-Stream output
+    Reg#(Bool)                         rg_frame      <- mkReg(False);           //between frame start and frame end
+    Reg#(UInt#(16))                    rg_lines      <- mkReg(0);
+    Reg#(Maybe#(Bit#(16)))             rg_line_wc    <- mkReg(tagged Invalid);  //length of the first line
+    Reg#(Bit#(4))                      rg_ferr       <- mkReg(0);
+    Reg#(Maybe#(UInt#(16)))            rg_flines     <- mkReg(tagged Invalid);
+    FIFOF#(Csi2Event_t#(n))            f_axis        <- mkSizedBRAMFIFOF(cfg.axis_depth);
+    RWire#(Csi2Event_t#(n))            w_axis        <- mkRWire;
+    Reg#(Bool)                         rg_ax_drop    <- mkReg(False);
+    Csi2Axis_ifc#(n)                   i_axis        <- mkCsi2Axis(f_axis);
+    Reg#(UInt#(16))                    rg_ax_cur     <- mkReg(0);
+    Reg#(Maybe#(UInt#(16)))            rg_ax_fl      <- mkReg(tagged Invalid);
 
-    //stage 6: decode
-    Reg#(Bool)                         rg_active  <- mkReg(False);
-    Reg#(UInt#(17))                    rg_left    <- mkReg(0);                           //payload and CRC bytes to come
-    Reg#(Maybe#(Bool))                 rg_release <- mkConfigReg(tagged Invalid);         //lanes back to the search, True after a complete packet
-    Reg#(Csi2DecSlot_t#(n))            rg_dec     <- mkReg(tagged DecNone);
+    Csi2RxSettings_t#(n) s = rg_settings;
 
-    //stage 7 and output
-    Reg#(Bit#(16))                     rg_crc     <- mkReg(0);
-    Reg#(Bit#(8))                      rg_crc_lo  <- mkReg(0);
-    Reg#(Csi2CrcSlot_t#(n))            rg_crcd    <- mkReg(csi2_crc_none);
-    Reg#(Maybe#(Bool))                 rg_end     <- mkReg(tagged Invalid);
-    Reg#(UInt#(11))                    rg_capture <- mkReg(0);
-
-    FIFOF#(Csi2Out_t#(n))              f_out      <- mkSizedFIFOF(4);
-    RWire#(Csi2Out_t#(n))              w_emit     <- mkRWire;
-    PulseWire                          pw_ovf     <- mkPulseWire;
-    PulseWire                          pw_clash   <- mkPulseWire;
-
+    //byte clock side
     (* fire_when_enabled, no_implicit_conditions *)
-    rule r_cfg;
-        UInt#(3)         m  = w_cfg.lanes;
-        UInt#(3)         mx = fromInteger(lanes);
-        UInt#(3)         a  = (m == 1 || m == 2 || m == 4) && m <= mx ? m : mx;
-        Vector#(n, Bool) on = newVector;
+    rule r_byte;
+        Csi2ByteSettings_t#(n) c     = rg_settings_x;
+        Vector#(n, Bool)       armed = newVector;
         for(Integer l = 0; l < lanes; l = l + 1)
-            on[l] = fromInteger(l) < a;
-        rg_enable  <= w_cfg.enable;
-        rg_lp_gate <= w_cfg.lp_gate;
-        rg_on      <= on;
-        rg_m       <= a;
+            armed[l] = i_armed_x[l].read == 1;
+        i_core.raw(phy.bytes);
+        i_core.settings(c.core);
+        i_core.armed(armed);
+        rg_cycles <= rg_cycles + 1;
     endrule
 
-    //stage 1: lane map, polarity and bit order, a lane mapped beyond the build reads as idle
     (* fire_when_enabled, no_implicit_conditions *)
-    rule r_input;
-        Vector#(n, Bit#(8)) bytes = newVector;
-        Vector#(n, Bool)    arm   = newVector;
-        for(Integer l = 0; l < lanes; l = l + 1) begin
-            Bit#(8) b = 0;
-            Bool    a = False;
-            for(Integer q = 0; q < lanes; q = q + 1)
-                if(w_cfg.lane_map[l] == fromInteger(q)) begin
-                    b = w_cfg.invert[q] == 1 ? ~w_raw[q] : w_raw[q];
-                    a = w_armed[q];
-                end
-            bytes[l] = w_cfg.bit_reverse ? reverseBits(b) : b;
-            arm[l]   = a;
-        end
-        rg_bytes <= bytes;
-        rg_arm1  <= arm;
+    rule r_byte_taps (rg_taps != tagged Valid rg_settings_x.taps);
+        phy.load_taps(rg_settings_x.taps);
+        rg_taps <= tagged Valid rg_settings_x.taps;
     endrule
 
-    function Bit#(24) newest(Bit#(32) w) = w[31:8];
-
-    //stage 2: sync search in the newest three bytes of a four byte window per lane
     (* fire_when_enabled, no_implicit_conditions *)
-    rule r_search;
-        Vector#(n, Bit#(32))         win   = newVector;
-        Vector#(n, Maybe#(UInt#(3))) found = newVector;
-        for(Integer l = 0; l < lanes; l = l + 1) begin
-            win[l]   = { rg_bytes[l], rg_hist[l] };
-            found[l] = csi2_find_sync(newest(win[l]));
-        end
-        rg_hist  <= map(newest, win);
-        rg_win   <= win;
-        rg_found <= found;
-        rg_arm2  <= rg_arm1;
+    rule r_byte_raw (rg_byte_raw != rg_settings_x.raw);
+        i_core.capture_raw;
+        rg_byte_raw <= rg_settings_x.raw;
     endrule
 
-    //stage 3: lock and deskew, the release from stage 6 is the only loop
-    (* fire_when_enabled, no_implicit_conditions *)
-    rule r_lock;
-        Vector#(n, Maybe#(UInt#(3))) lock  = rg_lock;
-        Vector#(n, Bool)             early = rg_early;
-        Vector#(n, Bool)             used  = rg_used;
-        Vector#(n, Bool)             arm   = rg_arm2;
-        Vector#(n, Bit#(8))          word  = newVector;
-        Bool                         lost  = False;
-        Bool                         any   = False;
-        Bool                         all   = True;
+    rule r_byte_overflow (i_core.overflow);
+        rg_byte_ovf <= rg_byte_ovf + 1;
+    endrule
 
-        //the byte after the sync is at bit k+16 one cycle after locking, a byte earlier for an early lane
-        for(Integer l = 0; l < lanes; l = l + 1) begin
-            Bit#(5) sh = rg_early[l] ? 8 : 16;
-            word[l] = rg_on[l] ? (rg_win[l] >> (zeroExtend(pack(fromMaybe(0, rg_lock[l]))) + sh))[7:0] : 0;
-            if(rg_on[l] && !arm[l]) lost = True;
-            if(!arm[l]) used[l] = False;
-            if(rg_aligned && rg_release == tagged Valid True && arm[l]) used[l] = True;
-        end
-        lost = lost && rg_aligned && rg_lp_gate;
+    rule r_cross;
+        f_cross.enq(i_core.out.first);
+        i_core.out.deq;
+    endrule
 
-        //with LP gating a lane locks once per burst
-        for(Integer l = 0; l < lanes; l = l + 1) begin
-            Bool may = rg_on[l] && (!rg_lp_gate || (arm[l] && !used[l]));
-            if(!isValid(lock[l]) && may) lock[l] = rg_found[l];
-            if(rg_on[l] && isValid(lock[l]))  any = True;
-            if(rg_on[l] && !isValid(lock[l])) all = False;
-        end
-        Bool timeout = !rg_aligned && !all && any && rg_waiting;
-        Bool clear   = !rg_enable || lost || timeout || (rg_aligned && isValid(rg_release));
+    //lane timeout snapshots, dropped while one is still crossing
+    RWire#(Csi2Timeout_t#(n)) w_snap <- mkRWire;
+    if(cfg.debug) begin
+        SyncFIFOIfc#(Csi2Timeout_t#(n)) f_snap <- mkSyncFIFO(2, clk_byte, rst_byte, clk_ctl);
 
-        if(timeout && f_timeout.notFull) f_timeout.enq(0);
-        rg_snap <= !snapshot || !timeout ? tagged Invalid : tagged Valid Csi2Timeout_t {
-            win:    rg_win,
-            locked: map(isValid, rg_lock),
-            offs:   map(fromMaybe(0), rg_lock),
-            armed:  arm,
-            since:  rg_since
+        rule r_snap_cross (i_core.timeout matches tagged Valid .t &&& f_snap.notFull);
+            f_snap.enq(t);
+        endrule
+
+        rule r_snap;
+            w_snap.wset(f_snap.first);
+            f_snap.deq;
+        endrule
+    end
+
+    rule r_byte_status;
+        rg_stat_x <= Csi2ByteStatus_t {
+            cycles:    rg_cycles,
+            overflows: rg_byte_ovf
         };
+    endrule
 
-        if(rg_aligned) begin
-            lock  = rg_lock;
-            early = rg_early;
-        end else if(all) begin
-            early = map(isValid, rg_lock);
-        end
-        if(clear) begin
-            lock  = replicate(tagged Invalid);
-            early = replicate(False);
-        end
-
-        Csi2Word_t#(n) aligned = Csi2Word_t {
-            data:  word,
-            first: rg_first
+    //control clock side
+    rule r_settings;
+        rg_settings_x <= Csi2ByteSettings_t {
+            core: Csi2CoreSettings_t {
+                enable:      s.enable,
+                bit_reverse: s.bit_reverse,
+                lp_gate:     s.lp_gate,
+                lanes:       s.lanes,
+                lane_map:    s.lane_map,
+                invert:      s.invert
+            },
+            taps: s.taps,
+            raw:  rg_raw
         };
-        if(lost)            rg_align <= tagged AlignLost;
-        else if(rg_aligned) rg_align <= tagged AlignWord aligned;
-        else                rg_align <= tagged AlignNone;
-
-        rg_aligned <= !clear && (rg_aligned || all);
-        rg_first   <= !clear && !rg_aligned && all;
-        rg_waiting <= !clear && !rg_aligned && !all && any;
-        rg_since   <= !arm[0] ? 0 : (rg_since == maxBound ? rg_since : rg_since + 1);
-        rg_lock    <= lock;
-        rg_early   <= early;
-        rg_used    <= used;
     endrule
 
-    //stage 4: header assembly, the header ends on a word boundary because the lane count divides 4
     (* fire_when_enabled, no_implicit_conditions *)
-    rule r_assemble;
-        Csi2PktSlot_t#(n) out  = tagged PktNone;
-        Bool              hdr  = rg_in_hdr;
-        Bool              body = rg_in_body;
-        Bit#(3)           pos  = rg_hpos;
-        case(rg_align) matches
-            tagged AlignWord .w &&& (w.first || rg_in_hdr): begin
-                Vector#(4, Bit#(8)) h = append(rg_hdr, cons(0, nil));
-                Bit#(3)             p = w.first ? 0 : rg_hpos;
-                for(Integer i = 0; i < lanes; i = i + 1)
-                    if(rg_on[i]) h[p + fromInteger(i)] = w.data[i];
-                rg_hdr <= take(h);
-                pos  = p + pack(rg_m);
-                hdr  = pos != 4;
-                body = pos == 4;
-                if(pos == 4) out = tagged PktHeader tuple2({ h[2], h[1], h[0] }, h[3]);
+    rule r_lp;
+        i_lp.settle(s.settle);
+        for(Integer l = 0; l < lanes; l = l + 1)
+            i_armed_x[l].send(pack(i_lp.armed[l]));
+    endrule
+
+    //byte clock frequency once per millisecond, a strobe per byte clock overflow
+    (* fire_when_enabled, no_implicit_conditions *)
+    rule r_status;
+        Csi2ByteStatus_t st   = rg_stat_x;
+        Bool             tick = rg_ms == fromInteger(cfg.ms_cycles - 1);
+        rg_ms      <= tick ? 0 : rg_ms + 1;
+        rg_khz     <= tick ? tagged Valid (st.cycles - rg_cyc_ms) : tagged Invalid;
+        rg_cyc_ms  <= tick ? st.cycles : rg_cyc_ms;
+        rg_ovf     <= st.overflows != rg_ovf_was;
+        rg_ovf_was <= st.overflows;
+    endrule
+
+    rule r_drain;
+        w_event.wset(f_cross.first);
+        f_cross.deq;
+    endrule
+
+    //stage 1: classify, frame starts and the long packets that pass the filter are forwarded
+    (* fire_when_enabled, no_implicit_conditions *)
+    rule r_classify;
+        Csi2Strobes_t p     = csi2_no_strobes;
+        Bool          pass  = rg_pass;
+        Bool          fwd   = False;
+        Bool          vc_on = False;
+        case(w_event.wget) matches
+            tagged Valid (tagged Header .h): begin
+                vc_on       = s.vc_en[h.vc] == 1;
+                p.header    = True;
+                p.corrected = h.corrected;
+                p.vc        = h.vc;
+                p.dt        = h.dt;
+                p.wc        = h.wc;
+                if(csi2_is_long(h.dt)) pass = vc_on && ((h.dt ^ s.dt) & s.dt_mask) == 0;
+                fwd         = csi2_is_frame_start(h.dt) ? vc_on : (csi2_is_long(h.dt) && pass);
             end
-            tagged AlignWord .w &&& rg_in_body: out = tagged PktBody w.data;
-            tagged AlignLost: begin
-                if(rg_in_hdr || rg_in_body) out = tagged PktLost rg_in_hdr;
-                hdr  = False;
-                body = False;
+            tagged Valid (tagged Payload .x):      fwd = rg_pass;
+            tagged Valid (tagged LongEnd .ok): begin
+                p.crc = tagged Valid ok;
+                fwd   = rg_pass;
             end
+            tagged Valid (tagged EccError .d):     p.ecc_error    = tagged Valid d;
+            tagged Valid (tagged LaneTimeout):     p.lane_timeout = True;
+            tagged Valid (tagged EotAbort):        p.eot_abort    = True;
         endcase
-        rg_in_hdr  <= rg_enable && hdr;
-        rg_in_body <= rg_enable && body;
-        rg_hpos    <= pos;
-        rg_pkt     <= out;
+        rg_pkt   <= p;
+        rg_vc_on <= vc_on;
+        rg_pass  <= pass;
+        rg_fwd   <= fwd && s.axis_en ? w_event.wget : tagged Invalid;
     endrule
 
-    //stage 5: ECC syndrome
+    //stage 2: frame checks of the enabled channels, lines are the long packets that pass the filter
     (* fire_when_enabled, no_implicit_conditions *)
-    rule r_syndrome;
-        if(rg_pkt matches tagged PktHeader { .d, .ecc }) rg_chk <= tagged PktChecked tuple2(d, csi2_ecc(d) ^ ecc[5:0]);
-        else                                             rg_chk <= rg_pkt;
+    rule r_frame;
+        Csi2Strobes_t p    = rg_pkt;
+        Bool          fs   = p.header && csi2_is_frame_start(p.dt) && rg_vc_on;
+        Bool          fe   = p.header && csi2_is_frame_end(p.dt) && rg_vc_on;
+        Bool          line = p.header && csi2_is_long(p.dt) && rg_pass && rg_frame;
+        Bit#(16)      want = s.exp_wc != 0 ? s.exp_wc : fromMaybe(p.wc, rg_line_wc);
+        Bool          more = s.exp_lines != 0 && rg_lines != s.exp_lines;
+        rg_ferr    <= { pack(line && p.wc != want), pack(fe && rg_frame && more), pack(fe && !rg_frame), pack(fs && rg_frame) };
+        rg_flines  <= fe && rg_frame ? tagged Valid rg_lines : tagged Invalid;
+        rg_frame   <= fs || (rg_frame && !fe);
+        rg_lines   <= fs ? 0 : (line ? rg_lines + 1 : rg_lines);
+        rg_line_wc <= fs ? tagged Invalid : (line && !isValid(rg_line_wc) ? tagged Valid p.wc : rg_line_wc);
     endrule
 
-    //stage 6: header verdict, then each body word against the remaining byte count
+    //stage 2: forwarded events into the AXI4-Stream FIFO, dropped when it is full
     (* fire_when_enabled, no_implicit_conditions *)
-    rule r_decode;
-        Csi2DecSlot_t#(n) out    = tagged DecNone;
-        Maybe#(Bool)      rel    = tagged Invalid;
-        Bool              active = rg_active;
-        UInt#(17)         left   = rg_left;
-        UInt#(17)         m      = zeroExtend(rg_m);
-        case(rg_chk) matches
-            tagged PktChecked { .d, .syndrome }: begin
-                if(csi2_ecc_fix(syndrome) matches tagged Valid .e) begin
-                    Bit#(24) x = d ^ e;
-                    Csi2Header_t h = Csi2Header_t {
-                        vc:        x[7:6],
-                        dt:        x[5:0],
-                        wc:        x[23:8],
-                        corrected: syndrome != 0
-                    };
-                    out    = tagged DecEvent tagged Header h;
-                    active = csi2_is_long(h.dt);
-                    left   = unpack(zeroExtend(x[23:8])) + 2;
-                    if(!active) rel = tagged Valid True;
-                end else begin
-                    out = tagged DecEvent tagged EccError d;
-                    rel = tagged Valid False;
-                end
-            end
-            tagged PktBody .data &&& rg_active: begin
-                Bit#(n)          payload = 0;
-                Maybe#(UInt#(2)) lo      = tagged Invalid;
-                Maybe#(UInt#(2)) hi      = tagged Invalid;
-                for(Integer i = 0; i < lanes; i = i + 1) begin
-                    UInt#(17) k = fromInteger(i);
-                    if(rg_on[i] && rg_left > k + 2)  payload[i] = 1;
-                    if(rg_on[i] && rg_left == k + 2) lo = tagged Valid fromInteger(i);
-                    if(rg_on[i] && rg_left == k + 1) hi = tagged Valid fromInteger(i);
-                end
-                out = tagged DecBody Csi2BodyWord_t {
-                    data:    data,
-                    payload: payload,
-                    crc_lo:  lo,
-                    crc_hi:  hi,
-                    last:    rg_left <= m + 2
-                };
-                left = rg_left > m ? rg_left - m : 0;
-                if(isValid(hi)) begin
-                    active = False;
-                    rel    = tagged Valid True;
-                end
-            end
-            tagged PktLost .in_hdr &&& (rg_active || in_hdr): begin
-                out    = tagged DecEvent tagged EotAbort;
-                active = False;
-            end
-        endcase
-        rg_active  <= rg_enable && active;
-        rg_left    <= left;
-        rg_release <= rel;
-        rg_dec     <= out;
+    rule r_forward;
+        if(rg_fwd matches tagged Valid .x &&& f_axis.notFull) w_axis.wset(x);
+        rg_ax_drop <= isValid(rg_fwd) && !f_axis.notFull;
     endrule
 
-    //stage 7: payload CRC, compared when its second byte arrives
+    rule r_axis (w_axis.wget matches tagged Valid .x);
+        f_axis.enq(x);
+    endrule
+
     (* fire_when_enabled, no_implicit_conditions *)
-    rule r_crc;
-        Csi2CrcSlot_t#(n) out = csi2_crc_none;
-        Bit#(16)          crc = rg_crc;
-        Bit#(8)           lo  = rg_crc_lo;
-        case(rg_dec) matches
-            tagged DecEvent .e: begin
-                out.ev = tagged Valid e;
-                crc    = 'hffff;
-            end
-            tagged DecBody .b: begin
-                Csi2Count_t#(n) count = 0;
-                for(Integer i = 0; i < lanes; i = i + 1)
-                    if(b.payload[i] == 1) begin
-                        crc   = csi2_crc_byte(crc, b.data[i]);
-                        count = count + 1;
-                    end
-                if(b.crc_lo matches tagged Valid .i) lo = b.data[i];
-                Maybe#(Bool) verdict = tagged Invalid;
-                if(b.crc_hi matches tagged Valid .i) verdict = tagged Valid ({ b.data[i], lo } == crc);
-                if(count != 0) begin
-                    Csi2Payload_t#(n) payload = Csi2Payload_t {
-                        data:  b.data,
-                        count: count,
-                        last:  b.last
-                    };
-                    out.ev       = tagged Valid tagged Payload payload;
-                    out.long_end = verdict;
-                end else if(verdict matches tagged Valid .ok) begin
-                    out.ev = tagged Valid tagged LongEnd ok;
-                end
-            end
-        endcase
-        rg_crc    <= crc;
-        rg_crc_lo <= lo;
-        rg_crcd   <= out;
+    rule r_axis_lines;
+        rg_ax_cur <= i_axis.frame_start ? 0 : (i_axis.line_end ? rg_ax_cur + 1 : rg_ax_cur);
+        rg_ax_fl  <= i_axis.frame_start ? tagged Valid rg_ax_cur : tagged Invalid;
     endrule
 
-    //output: a held CRC verdict, the stream, timeouts, raw bytes
-    //the slot after a packet end is always empty, so a held verdict does not clash with the stream
-    (* fire_when_enabled, no_implicit_conditions *)
-    rule r_out;
-        Maybe#(Csi2Out_t#(n)) e = rg_crcd.ev;
-        if(rg_end matches tagged Valid .ok) begin
-            e = tagged Valid tagged LongEnd ok;
-            if(isValid(rg_crcd.ev)) pw_clash.send;
-        end
-        if(!isValid(e) && f_timeout.notEmpty) begin
-            e = tagged Valid tagged LaneTimeout;
-            f_timeout.deq;
-        end
-        if(!isValid(e) && rg_capture != 0) e = tagged Valid tagged Raw rg_bytes;
-        if(e matches tagged Valid .x) w_emit.wset(x);
-        rg_end <= rg_crcd.long_end;
+    function Bit#(2) swap(Bool inv, Bit#(2) v) = inv ? { v[0], v[1] } : v;
+    function Bool    in_hs(DphyLaneState_t st) = st == LP_HS;
 
-        if(pw_capture)           rg_capture <= 1024;
-        else if(rg_capture != 0) rg_capture <= rg_capture - 1;
-    endrule
+    interface Csi2RxData_ifc data;
+        method Action lp(clk, d);
+            Vector#(n, Bit#(2)) v = newVector;
+            for(Integer l = 0; l < lanes; l = l + 1)
+                v[l] = swap(s.invert[l] == 1, d[l]);
+            i_lp.lp(swap(s.clk_invert, clk), v);
+        endmethod
 
-    rule r_enq (w_emit.wget matches tagged Valid .x &&& f_out.notFull);
-        f_out.enq(x);
-    endrule
+        method hs_enable     = map(in_hs, i_lp.state);
+        method clk_hs_enable = i_lp.clk_levels == 'b00;
 
-    rule r_overflow ((isValid(w_emit.wget) && !f_out.notFull) || pw_clash);
-        pw_ovf.send;
-    endrule
+        method Action capture_raw;
+            rg_raw <= !rg_raw;
+        endmethod
 
-    method Action raw(bytes);
-        w_raw <= bytes;
-    endmethod
+        method decoded = w_event.wget;
+        method timeout = w_snap.wget;
+        interface axis = i_axis.axis;
+    endinterface
 
-    method Action cfg(c);
-        w_cfg <= c;
-    endmethod
+    interface Csi2RxCtrl_ifc ctrl;
+        method Action settings(Csi2RxSettings_t#(n) x);
+            rg_settings <= x;
+        endmethod
 
-    method Action armed(a);
-        w_armed <= a;
-    endmethod
-
-    method Action capture_raw;
-        pw_capture.send;
-    endmethod
-
-    method overflow = pw_ovf;
-    method timeout  = rg_snap;
-    interface out   = f_out;
+        method events = Csi2RxEvents_t {
+            packet:           rg_pkt,
+            frame_error:      rg_ferr,
+            frame_lines:      rg_flines,
+            overflow:         rg_ovf,
+            axis_drop:        rg_ax_drop,
+            axis_frame:       i_axis.frame_start,
+            axis_line:        i_axis.line_end,
+            axis_frame_lines: rg_ax_fl,
+            byte_khz:         rg_khz,
+            hs_burst:         i_lp.sot[0],
+            escape:           any(id, i_lp.esc),
+            lane_state:       i_lp.state,
+            clk_hs:           i_lp.clk_hs
+        };
+    endinterface
 endmodule
 
 endpackage

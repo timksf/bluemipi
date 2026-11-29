@@ -8,7 +8,7 @@ data/csi2_L<n>_<mode>.txt with the events the core must print.
   lp:   idle with fake sync patterns outside the bursts and one burst that ends inside a packet, lp_gate on
   L4m2: the L2 stimulus on physical lanes 2 and 0 (logical 0 and 1) of a 4 lane build, lanes 0 and 2
         inverted, lanes 1 and 3 carrying junk with sync patterns and random armed flags
-  csi2_rx.hex: a two-lane HS-only stream for TestMipiCsi2Rx, 16 bits per byte clock: two frames on VC 0,
+  csi2_rx.hex: a two-lane HS-only stream for TestCsi2Rx, 16 bits per byte clock: two frames on VC 0,
         one on VC 1, embedded data, a generic short packet, a line of the wrong length, a frame end without start
 Usage: csi2_stim.py                       generate all
        csi2_stim.py --check <log> <n>      compare a simulation log

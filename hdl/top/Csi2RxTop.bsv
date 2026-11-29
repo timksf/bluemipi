@@ -1,4 +1,4 @@
-package MipiCsi2RxTop;
+package Csi2RxTop;
 
 import Vector :: *;
 import AXI4_Stream :: *;
@@ -8,11 +8,11 @@ import BlueCSRAXI4LiteAdapter :: *;
 import Axi4Lite :: *;
 
 import BlueMipi :: *;
-import MipiCsi2RxConfig :: *;
+import Csi2RxConfig :: *;
 
 //registers on AXI4-Lite (256 bytes from address 0) and video on AXI4-Stream, both in aclk
 (* always_ready *)
-interface MipiCsi2RxBus_ifc#(numeric type n);
+interface Csi2RxBus_ifc#(numeric type n);
     interface Axi4LiteSlaveFab_ifc#(32, 32)       csr;
     interface AXI4_Stream_Wr_Fab#(TMul#(n, 8), 1) axis;
     method Bool                                   irq;
@@ -20,42 +20,42 @@ endinterface
 
 //asynchronous LP levels, lane l {n, p} in bits 2l+1:2l, hs_enable for switchable HS termination
 (* always_ready *)
-interface MipiCsi2RxLp_ifc#(numeric type n);
+interface Csi2RxLp_ifc#(numeric type n);
     (* always_enabled, prefix = "" *)
     method Action  lp((* port = "lp_clk" *) Bit#(2) clk, (* port = "lp_data" *) Bit#(TMul#(n, 2)) data);
     method Bit#(n) hs_enable;
     method Bool    clk_hs_enable;
 endinterface
 
-interface MipiCsi2RxTopCore_ifc#(numeric type n);
-    interface MipiCsi2RxData_ifc#(n) data;
-    interface MipiCsi2RxBus_ifc#(n)  bus;
+interface Csi2RxTop_ifc#(numeric type n);
+    interface Csi2RxData_ifc#(n) data;
+    interface Csi2RxBus_ifc#(n)  bus;
 endinterface
 
-module [Module] mipi_csi2_rx_top#(DphyFrontEnd_ifc#(n) phy)(MipiCsi2RxTopCore_ifc#(n))
+module [Module] mkCsi2RxTop#(DphyFrontEnd_ifc#(n) phy)(Csi2RxTop_ifc#(n))
     provisos(
         Mul#(n, 8, dw),
         Div#(dw, 8, n),
         Add#(n, a__, 4)
     );
-    BlueCSRAccess_ifc#(32, 32, 0, MipiCsi2RxBlock_ifc#(n)) i_csrs <- create_blue_csr(mipi_csi2_rx(mipi_cfg, phy), True);
-    let                                                    i_axi  <- mkBlueCSRAXI4LiteAdapter(i_csrs.external, 1, 1);
-    MipiCsi2RxBlock_ifc#(n)                                i_rx    = i_csrs.internal;
+    BlueCSRAccess_ifc#(32, 32, 0, Csi2RxBlock_ifc#(n)) i_csrs <- create_blue_csr(csi2_rx_block(mipi_cfg, phy), True);
+    let                                                i_axi  <- mkBlueCSRAXI4LiteAdapter(i_csrs.external, 1, 1);
+    Csi2RxBlock_ifc#(n)                                i_rx    = i_csrs.internal;
 
     interface data = i_rx.data;
 
-    interface MipiCsi2RxBus_ifc bus;
+    interface Csi2RxBus_ifc bus;
         interface csr  = axi4_lite_slave_fab(i_axi.s_rd, i_axi.s_wr);
         interface axis = i_rx.data.axis;
         method irq     = i_rx.irq;
     endinterface
 endmodule
 
-function MipiCsi2RxLp_ifc#(n) mipi_csi2_rx_lp(MipiCsi2RxData_ifc#(n) rx)
+function Csi2RxLp_ifc#(n) csi2_rx_lp(Csi2RxData_ifc#(n) rx)
     provisos(
         Mul#(n, 2, nl)
     );
-    return interface MipiCsi2RxLp_ifc;
+    return interface Csi2RxLp_ifc;
         method Action lp(clk, data);
             rx.lp(clk, unpack(data));
         endmethod
@@ -68,12 +68,12 @@ endfunction
 (* always_ready *)
 interface MipiCsi2RxBytes_ifc#(numeric type n);
     (* always_enabled, prefix = "" *)
-    method Action                   bytes((* port = "byte_data" *) Bit#(TMul#(n, 8)) b);    //byte clock, lane l in bits 8l+7:8l, first bit in 8l
-    method Bit#(TMul#(n, 9))        taps;                   //byte clock, input delay of lane l in bits 9l+8:9l
+    method Action               bytes((* port = "byte_data" *) Bit#(TMul#(n, 8)) b);    //byte clock, lane l in bits 8l+7:8l, first bit in 8l
+    method Bit#(TMul#(n, 9))    taps;                                                   //byte clock, input delay of lane l in bits 9l+8:9l
     (* prefix = "" *)
-    interface MipiCsi2RxLp_ifc#(n)  lp;
+    interface Csi2RxLp_ifc#(n)  lp;
     (* prefix = "" *)
-    interface MipiCsi2RxBus_ifc#(n) bus;
+    interface Csi2RxBus_ifc#(n) bus;
 endinterface
 
 //takes deserialized bytes from any front end, clock and reset ports carry the argument names
@@ -91,14 +91,14 @@ module [Module] mkMipiCsi2RxBytes#(Clock byte_clk, Reset byte_rst_n)(MipiCsi2RxB
         endmethod
     endinterface;
 
-    MipiCsi2RxTopCore_ifc#(MipiLanes) i_rx <- mipi_csi2_rx_top(fe);
+    Csi2RxTop_ifc#(MipiLanes) i_rx <- mkCsi2RxTop(fe);
 
     method Action bytes(b);
         w_bytes <= unpack(b);
     endmethod
 
     method taps   = pack(rg_taps);
-    interface lp  = mipi_csi2_rx_lp(i_rx.data);
+    interface lp  = csi2_rx_lp(i_rx.data);
     interface bus = i_rx.bus;
 endmodule
 

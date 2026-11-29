@@ -8,21 +8,21 @@ import Vector :: *;
 import AXI4_Stream :: *;
 
 import TestHelper :: *;
-import Csi2Rx :: *;
+import Csi2Core :: *;
 import Csi2Axis :: *;
 
 //frame start and two 5-byte lines (DT 0x2B) on two lanes, checks all six beats
 (* synthesize *)
 module [Module] mkTestCsi2Axis(TestHelper::TestHandler);
-    FIFOF#(Csi2Out_t#(2))  f_in    <- mkSizedFIFOF(16);
-    Csi2AxisOut_ifc#(2)    dut     <- mkCsi2AxisOut(f_in);
-    AXI4_Stream_Rd#(16, 1) i_rx    <- mkAXI4_Stream_Rd(2);
-    Reg#(UInt#(8))         rg_beat <- mkReg(0);
-    Reg#(UInt#(32))        rg_err  <- mkReg(0);
+    FIFOF#(Csi2Event_t#(2)) f_in    <- mkSizedFIFOF(16);
+    Csi2Axis_ifc#(2)        dut     <- mkCsi2Axis(f_in);
+    AXI4_Stream_Rd#(16, 1)  i_rx    <- mkAXI4_Stream_Rd(2);
+    Reg#(UInt#(8))          rg_beat <- mkReg(0);
+    Reg#(UInt#(32))         rg_err  <- mkReg(0);
 
     mkConnection(dut.axis, i_rx.fab);
 
-    function Csi2Out_t#(2) pl(Bit#(8) a, Bit#(8) b, Integer cnt, Bool last) =
+    function Csi2Event_t#(2) pl(Bit#(8) a, Bit#(8) b, Integer cnt, Bool last) =
         tagged Payload Csi2Payload_t { data: cons(a, cons(b, nil)), count: fromInteger(cnt), last: last };
 
     //expected beats: {data, keep, last, user}

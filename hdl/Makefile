@@ -24,7 +24,7 @@ LP_FILTER  ?= 2
 TAPS       ?= 13
 
 TOP_MODULE=mkMipiCsi2RxS7
-MAIN_MODULE=MipiCsi2Rx
+MAIN_MODULE=Csi2Rx
 TESTBENCH_MODULE=mkTestbench
 IGNORE_MODULES=mkTestbench
 TESTBENCH_FILE=test/Testbench.bsv
@@ -80,7 +80,7 @@ stimulus:
 	python3 test/csi2_stim.py > /dev/null
 
 # name:lanes of the expected events, 0 for tests that check themselves
-SIM_TESTS := TestCsi2L1:1 TestCsi2L2:2 TestCsi2L4:4 TestCsi2L4m2:2 TestDphyLp:0 TestCsi2Axis:0 TestMipiCsi2Rx:0 TestMipiCsi2RxMin:0
+SIM_TESTS := TestCsi2L1:1 TestCsi2L2:2 TestCsi2L4:4 TestCsi2L4m2:2 TestDphyLp:0 TestCsi2Axis:0 TestCsi2Rx:0 TestCsi2RxMin:0
 
 test: stimulus
 	@mkdir -p build/logs
@@ -93,15 +93,15 @@ test: stimulus
 	done; exit $$fail
 
 # the configuration is a generated package, replaced only when it changes so bsc -u keeps its results
-gen_cfg = package MipiCsi2RxConfig;\n\nimport MipiCsi2Rx :: *;\n\ntypedef $(LANES) MipiLanes;\n\nMipiCsi2RxCfg_t mipi_cfg = MipiCsi2RxCfg_t { lp_filter: $(LP_FILTER), ms_cycles: $(ACLK_MHZ)000, axis_depth: $(AXIS_DEPTH), taps: $(TAPS), stats: $(call bool,$(STATS)), debug: $(call bool,$(DEBUG)) };\n\nendpackage
+gen_cfg = package Csi2RxConfig;\n\nimport Csi2Rx :: *;\n\ntypedef $(LANES) MipiLanes;\n\nCsi2RxCfg_t mipi_cfg = Csi2RxCfg_t { lp_filter: $(LP_FILTER), ms_cycles: $(ACLK_MHZ)000, axis_depth: $(AXIS_DEPTH), taps: $(TAPS), stats: $(call bool,$(STATS)), debug: $(call bool,$(DEBUG)) };\n\nendpackage
 
 verilog:
 	@mkdir -p build/gen build/bo/$(TECH) build/verilog
-	@printf '$(gen_cfg)\n' > build/gen/MipiCsi2RxConfig.new
-	@cmp -s build/gen/MipiCsi2RxConfig.new build/gen/MipiCsi2RxConfig.bsv || cp build/gen/MipiCsi2RxConfig.new build/gen/MipiCsi2RxConfig.bsv
+	@printf '$(gen_cfg)\n' > build/gen/Csi2RxConfig.new
+	@cmp -s build/gen/Csi2RxConfig.new build/gen/Csi2RxConfig.bsv || cp build/gen/Csi2RxConfig.new build/gen/Csi2RxConfig.bsv
 	@find build/verilog -name '*.v' -o -name '*.use' | xargs -r rm -f
 	$(BSV) -u -verilog -show-module-use $(EXTRA_FLAGS) -bdir build/bo/$(TECH) -info-dir build/bo/$(TECH) -vdir build/verilog \
-	    -p build/gen:top:$(lib_path):+ -g mkMipiCsi2RxBytes top/MipiCsi2RxTop.bsv
+	    -p build/gen:top:$(lib_path):+ -g mkMipiCsi2RxBytes top/Csi2RxTop.bsv
 	$(BSV) -u -verilog -show-module-use $(EXTRA_FLAGS) -bdir build/bo/$(TECH) -info-dir build/bo/$(TECH) -vdir build/verilog \
 	    -p build/gen:top:$(lib_path):+ -g mk$(FE_TOP) top/$(FE_TOP).bsv
 	$(BSV) -u -verilog -show-module-use $(EXTRA_FLAGS) -bdir build/bo/$(TECH) -info-dir build/bo/$(TECH) -vdir build/verilog \

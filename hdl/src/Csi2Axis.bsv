@@ -5,10 +5,10 @@ import GetPut :: *;
 import Vector :: *;
 import AXI4_Stream :: *;
 
-import Csi2Rx :: *;
+import Csi2Core :: *;
 
 (* always_ready *)
-interface Csi2AxisOut_ifc#(numeric type n);
+interface Csi2Axis_ifc#(numeric type n);
     interface AXI4_Stream_Wr_Fab#(TMul#(n, 8), 1) axis;
     method Bool frame_start;        //pulse per frame start packet
     method Bool line_end;           //pulse per last beat
@@ -19,7 +19,7 @@ endinterface
  * tuser[0] marks the first beat of a frame, tid is the data type and tdest the virtual channel. Packets with a CRC
  * error still leave. Backpressure stalls the input FIFO.
  */
-module mkCsi2AxisOut#(FIFOF#(Csi2Out_t#(n)) f_in)(Csi2AxisOut_ifc#(n))
+module mkCsi2Axis#(FIFOF#(Csi2Event_t#(n)) f_in)(Csi2Axis_ifc#(n))
     provisos(
         Mul#(n, 8, dw),
         Div#(dw, 8, n)

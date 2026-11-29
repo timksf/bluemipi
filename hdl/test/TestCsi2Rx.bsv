@@ -1,4 +1,4 @@
-package TestMipiCsi2Rx;
+package TestCsi2Rx;
 
 import Connectable :: *;
 import GetPut :: *;
@@ -13,17 +13,17 @@ import TestHelper :: *;
 import BlueMipi :: *;
 
 /*
- * mipi_csi2_rx with a front end replaying test/data/csi2_rx.hex (csi2_stim.py) in the system clock, HS only.
+ * csi2_rx_block with a front end replaying test/data/csi2_rx.hex (csi2_stim.py) in the system clock, HS only.
  * Pass 1 forwards everything, pass 2 filters VC 0 / DT 0x2B and expects 3 lines per frame. Without stats
- * (TestMipiCsi2RxMin) the statistics registers read zero.
+ * (TestCsi2RxMin) the statistics registers read zero.
  */
 (* synthesize *)
-module [Module] mkTestMipiCsi2Rx(TestHelper::TestHandler);
-    TestHelper::TestHandler i_test <- mkTestMipiCsi2RxWith(True);
+module [Module] mkTestCsi2Rx(TestHelper::TestHandler);
+    TestHelper::TestHandler i_test <- mkTestCsi2RxWith(True);
     return i_test;
 endmodule
 
-module [Module] mkTestMipiCsi2RxWith#(Bool stats)(TestHelper::TestHandler);
+module [Module] mkTestCsi2RxWith#(Bool stats)(TestHelper::TestHandler);
     Clock clk <- exposeCurrentClock;
     Reset rst <- exposeCurrentReset;
 
@@ -44,7 +44,7 @@ module [Module] mkTestMipiCsi2RxWith#(Bool stats)(TestHelper::TestHandler);
         endmethod
     endinterface;
 
-    MipiCsi2RxCfg_t cfg = MipiCsi2RxCfg_t {
+    Csi2RxCfg_t cfg = Csi2RxCfg_t {
         lp_filter:  2,
         ms_cycles:  1000,
         axis_depth: 64,
@@ -53,9 +53,9 @@ module [Module] mkTestMipiCsi2RxWith#(Bool stats)(TestHelper::TestHandler);
         debug:      stats
     };
 
-    BlueCSRAccess_ifc#(32, 32, 0, MipiCsi2RxBlock_ifc#(2)) i_regs <- create_blue_csr(mipi_csi2_rx(cfg, fe), False);
-    MipiCsi2RxBlock_ifc#(2)                                dut     = i_regs.internal;
-    AXI4_Stream_Rd#(16, 1)                                 i_axis <- mkAXI4_Stream_Rd(2);
+    BlueCSRAccess_ifc#(32, 32, 0, Csi2RxBlock_ifc#(2)) i_regs <- create_blue_csr(csi2_rx_block(cfg, fe), False);
+    Csi2RxBlock_ifc#(2)                                dut     = i_regs.internal;
+    AXI4_Stream_Rd#(16, 1)                             i_axis <- mkAXI4_Stream_Rd(2);
 
     mkConnection(dut.data.axis, i_axis.fab);
 

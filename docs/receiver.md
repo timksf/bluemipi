@@ -3,8 +3,8 @@
 ![Block diagram](figures/block-diagram.drawio.svg)
 
     HS pads -> front end (DphyFrontEnd_ifc, byte clock)        DphyRx7: IBUFDS -> IDELAYE2 -> ISERDESE2 1:8, BUFIO/BUFR /4
-            -> Csi2Rx.mkCsi2Core (byte clock)                  lane map, sync search, lock/deskew, header, ECC, decode, CRC
-            -> SyncBRAMFIFO -> classify -> frame checks, VC/DT filter -> Csi2AxisOut -> AXI4-Stream video
+            -> mkCsi2Core (byte clock)                          lane map, sync search, lock/deskew, header, ECC, decode, CRC
+            -> SyncBRAMFIFO -> classify -> frame checks, VC/DT filter -> Csi2Axis -> AXI4-Stream video
                                         -> decoded: every event, no backpressure
     LP levels -> DphyLp (control clock)                         stop / HS request / HS / escape per lane, armed -> core
                                                                 hs_enable per lane, for switchable HS termination
@@ -13,18 +13,19 @@
 
 | Package | Constructor | Function |
 | --- | --- | --- |
-| `Csi2Rx` | `mkCsi2Core#(snapshot)` | Packet core for n = 1, 2 or 4 built lanes, in the byte clock |
+| `Csi2Core` | `mkCsi2Core#(snapshot)` | Packet core for n = 1, 2 or 4 built lanes, in the byte clock |
 | `DphyLp` | `mkDphyLp#(filter)` | LP state per lane: synchronizer, glitch filter, settle time, armed |
-| `Csi2Axis` | `mkCsi2AxisOut` | Events to AXI4-Stream video (UG934) |
-| `MipiCsi2Rx` | `mkMipiCsi2Rx`, `mipi_csi2_rx_regs`, `mipi_csi2_rx` | Receiver component, its register map, and both connected as one 256 byte CSR block |
+| `Csi2Axis` | `mkCsi2Axis` | Events to AXI4-Stream video (UG934) |
+| `Csi2Rx` | `mkCsi2Rx` | Receiver component |
+| `Csi2RxRegs` | `csi2_rx_regs`, `csi2_rx_block` | Its register map, and both connected as one 256 byte CSR block |
 | `DphyFrontEnd` | | `DphyFrontEnd_ifc`: bytes and input delays of a front end |
 | `xilinx/series7/DphyRx7` | `mkDphyRx7` | 7-series HR bank front end (XAPP894 circuit) |
 | `xilinx/ultrascale_plus/DphyRxUsp` | `mkDphyRxUsp` | UltraScale+ HP bank front end with IBUFDS_DPHY, HS and LP on the same pins (untested) |
 | `BlueMipi` | | Single import of all but the front ends |
 
-`mkMipiCsi2Rx` keeps no software visible state: settings come in and single-cycle event strobes go out through a
-`Ctrl_ifc` (the control plane convention of bluerf, `Ctrl.bsv`), and `mipi_csi2_rx_regs` holds the registers.
-`MipiCsi2RxCfg_t` selects the build:
+`mkCsi2Rx` keeps no software visible state: settings come in and single-cycle event strobes go out through a
+`Ctrl_ifc` (the control plane convention of bluerf, `Ctrl.bsv`), and `csi2_rx_regs` holds the registers.
+`Csi2RxCfg_t` selects the build:
 
 | Field | Meaning |
 | --- | --- |
@@ -119,7 +120,7 @@ Checked: the Verilog top builds out of context on an XCKU3P (same HP I/O and clo
 
 ## Verilog tops
 
-`make verilog` writes `MipiCsi2RxConfig` (lanes and `MipiCsi2RxCfg_t` from the make variables) and generates:
+`make verilog` writes `Csi2RxConfig` (lanes and `Csi2RxCfg_t` from the make variables) and generates:
 
 | Top | Clocks | Interface |
 | --- | --- | --- |
@@ -135,7 +136,7 @@ Checked: the Verilog top builds out of context on an XCKU3P (same HP I/O and clo
 - `TestCsi2L1`, `TestCsi2L2`, `TestCsi2L4`: free-running and LP-gated stimulus with fake syncs outside bursts, an
   aborted burst and four lane-skew patterns, compared event by event by `csi2_stim.py --check`.
 - `TestCsi2L4m2`: two of four lanes through a lane map with two inverted lanes and junk on the unused lanes.
-- `TestMipiCsi2Rx`, `TestMipiCsi2RxMin`: register access, two virtual channels, embedded data, a generic short
+- `TestCsi2Rx`, `TestCsi2RxMin`: register access, two virtual channels, embedded data, a generic short
   packet, filter, frame checks and the interrupt, with and without statistics.
 - `TestDphyLp`, `TestCsi2Axis`.
 

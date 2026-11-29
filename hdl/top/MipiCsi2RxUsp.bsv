@@ -3,23 +3,23 @@ package MipiCsi2RxUsp;
 import Vector :: *;
 
 import BlueMipi :: *;
+import Csi2RxConfig :: *;
+import Csi2RxTop :: *;
 import DphyRxUsp :: *;
-import MipiCsi2RxConfig :: *;
-import MipiCsi2RxTop :: *;
 
 //UltraScale+ top, HS and LP share the pins (MIPI_DPHY_DCI)
 (* always_ready *)
 interface MipiCsi2RxUsp_ifc#(numeric type n);
     (* always_enabled, prefix = "" *)
-    method Action                   data_hs((* port = "data_p" *) Bit#(n) p, (* port = "data_n" *) Bit#(n) n);
+    method Action               data_hs((* port = "data_p" *) Bit#(n) p, (* port = "data_n" *) Bit#(n) n);
     (* prefix = "" *)
-    interface MipiCsi2RxBus_ifc#(n) bus;
+    interface Csi2RxBus_ifc#(n) bus;
 endinterface
 
 (* synthesize, clock_prefix = "", reset_prefix = "", default_clock_osc = "aclk", default_reset = "aresetn" *)
 module [Module] mkMipiCsi2RxUsp#(Clock mipi_clk_p, Clock mipi_clk_n)(MipiCsi2RxUsp_ifc#(MipiLanes));
-    DphyRxUsp_ifc#(MipiLanes)         i_phy <- mkDphyRxUsp(mipi_clk_p, mipi_clk_n);
-    MipiCsi2RxTopCore_ifc#(MipiLanes) i_rx  <- mipi_csi2_rx_top(i_phy.fe);
+    DphyRxUsp_ifc#(MipiLanes) i_phy <- mkDphyRxUsp(mipi_clk_p, mipi_clk_n);
+    Csi2RxTop_ifc#(MipiLanes) i_rx  <- mkCsi2RxTop(i_phy.fe);
 
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_lp;
