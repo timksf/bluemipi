@@ -52,9 +52,8 @@ register block on AXI4-Lite and a 512 event AXI4-Stream FIFO; timing met at 125 
 hdl/src/                  device-agnostic Bluespec, BlueMipi.bsv is the single import
 hdl/src/xilinx/series7/   7-series front end DphyRx7, on the search path for TECH = xilinx/series7
 hdl/src/xilinx/ultrascale_plus/  UltraScale+ front end DphyRxUsp, for TECH = xilinx/ultrascale_plus
-hdl/top/                  Verilog tops mkMipiCsi2RxS7, mkMipiCsi2RxUsp, mkMipiCsi2RxBytes, mkCsi2CoreTop
+hdl/src/synth/            Verilog tops mkMipiCsi2RxS7, mkMipiCsi2RxUsp, mkMipiCsi2RxBytes, mkCsi2CoreTop, and the out-of-context Vivado script
 hdl/test/                 Bluesim tests, stimulus generator csi2_stim.py, register doc generator
-hdl/script/               out-of-context Vivado script
 docs/                     receiver description, register table, figures/ (draw.io source and export)
 dep/                      bluecsr, bluetech, BSVTools
 ```

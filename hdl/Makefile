@@ -101,11 +101,11 @@ verilog:
 	@cmp -s build/gen/Csi2RxConfig.new build/gen/Csi2RxConfig.bsv || cp build/gen/Csi2RxConfig.new build/gen/Csi2RxConfig.bsv
 	@find build/verilog -name '*.v' -o -name '*.use' | xargs -r rm -f
 	$(BSV) -u -verilog -show-module-use $(EXTRA_FLAGS) -bdir build/bo/$(TECH) -info-dir build/bo/$(TECH) -vdir build/verilog \
-	    -p build/gen:top:$(lib_path):+ -g mkMipiCsi2RxBytes top/Csi2RxTop.bsv
+	    -p build/gen:src/synth:$(lib_path):+ -g mkMipiCsi2RxBytes src/synth/Csi2RxTop.bsv
 	$(BSV) -u -verilog -show-module-use $(EXTRA_FLAGS) -bdir build/bo/$(TECH) -info-dir build/bo/$(TECH) -vdir build/verilog \
-	    -p build/gen:top:$(lib_path):+ -g mk$(FE_TOP) top/$(FE_TOP).bsv
+	    -p build/gen:src/synth:$(lib_path):+ -g mk$(FE_TOP) src/synth/$(FE_TOP).bsv
 	$(BSV) -u -verilog -show-module-use $(EXTRA_FLAGS) -bdir build/bo/$(TECH) -info-dir build/bo/$(TECH) -vdir build/verilog \
-	    -p build/gen:top:$(lib_path):+ -g mkCsi2CoreTop top/Csi2CoreTop.bsv
+	    -p build/gen:src/synth:$(lib_path):+ -g mkCsi2CoreTop src/synth/Csi2CoreTop.bsv
 	@# each .use file lists the instantiated modules; the ones from the bsc and bluetech libraries are copied, with
 	@# the library modules they instantiate in turn
 	@todo="$$(sort -u build/verilog/*.use)"; while [ -n "$$todo" ]; do \
@@ -128,7 +128,7 @@ verilog:
 
 utilization: verilog
 	@mkdir -p build/utilization
-	cd build/utilization && vivado -mode batch -nojournal -nolog -source ../../script/synth_ooc.tcl \
+	cd build/utilization && vivado -mode batch -nojournal -nolog -source ../../src/synth/script/synth_ooc.tcl \
 	    -tclargs $(abspath build/verilog) $(PART) mk$(FE_TOP) > vivado.log
 	@for t in mk$(FE_TOP) mkMipiCsi2RxBytes mkCsi2CoreTop; do \
 	    printf '%-18s ' $$t; grep -E '^\| (Slice LUTs\*?|CLB LUTs\*?|Slice Registers|CLB Registers|Block RAM Tile) ' build/utilization/$${t}_util.rpt | awk -F'|' '{printf "%s %s  ", $$2, $$3}'; echo; \
