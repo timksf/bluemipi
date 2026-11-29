@@ -12,7 +12,7 @@ typedef 16384 Csi2StimWords;
 
 /*
  * Replays test/data/csi2_L<n>_free.hex (lp_gate off) and then csi2_L<n>_lp.hex (lp_gate on) into mkCsi2Core and
- * prints every event, csi2_stim.py --check compares the log. The stimulus path is relative to BUILDDIR=build/<name>.
+ * prints every event, csi2_stim.py --check compares the log.
  * lanes only carries the lane count n. mkCsi2TestWith runs m of n built lanes through a lane map and inversion.
  */
 module mkCsi2Test#(Vector#(n, Bit#(0)) lanes)(TestHelper::TestHandler)
@@ -90,6 +90,7 @@ module mkCsi2TestWith#(Vector#(n, Bit#(0)) lanes, Integer m, Vector#(4, UInt#(2)
     endrule
 
     Stmt s = seq
+        $display("LANES %0d", m);
         $display("PHASE free");
         rg_run <= True;
         await(rg_cycle == fromInteger(valueOf(Csi2StimWords)));

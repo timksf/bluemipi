@@ -11,7 +11,7 @@ data/csi2_L<n>_<mode>.txt with the events the core must print.
   csi2_rx.hex: a two-lane HS-only stream for TestCsi2Rx, 16 bits per byte clock: two frames on VC 0,
         one on VC 1, embedded data, a generic short packet, a line of the wrong length, a frame end without start
 Usage: csi2_stim.py                       generate all
-       csi2_stim.py --check <log> <n>      compare a simulation log
+       csi2_stim.py --check <log>          check a simulation log, a core test against its events, others for PASS
 """
 import random
 import sys
@@ -272,17 +272,26 @@ def write_all(outdir):
                     (outdir / ("csi2_%s_%s.hex" % (name, mode))).write_text("".join("%010x\n" % w for w in rw))
 
 
-def check(log, n):
+def check(log):
     here = Path(__file__).resolve().parent / "data"
     phases = {}
     cur = None
+    n = None
+    passed = False
     for line in Path(log).read_text().splitlines():
         line = line.strip()
-        if line.startswith("PHASE "):
+        passed = passed or line.startswith("PASS")
+        if line.startswith("LANES "):
+            n = int(line.split()[1])
+        elif line.startswith("PHASE "):
             cur = line.split()[1]
             phases[cur] = []
         elif cur and (line[:2] in ("H ", "P ", "L ", "E ") or line in ("T", "A")):
             phases[cur].append(line)
+    name = Path(log).parent.name
+    if n is None:
+        print("%s: %s" % (name, "PASS" if passed else "FAIL, no PASS in the log"))
+        sys.exit(0 if passed else 1)
     ok = True
     for mode in ("free", "lp"):
         exp = (here / ("csi2_L%d_%s.txt" % (n, mode))).read_text().split("\n")[:-1]
@@ -294,21 +303,21 @@ def check(log, n):
                     gi += 1
                 e = "A"
             if gi >= len(got) or got[gi] != e:
-                print("L%d %s: MISMATCH at expected event %d: got '%s' expected '%s'" % (n, mode, ei, got[gi] if gi < len(got) else "<end>", e))
+                print("%s %s: MISMATCH at expected event %d: got '%s' expected '%s'" % (name, mode, ei, got[gi] if gi < len(got) else "<end>", e))
                 ok = False
                 break
             gi += 1
         else:
             if gi != len(got):
-                print("L%d %s: MISMATCH: %d extra events, first '%s'" % (n, mode, len(got) - gi, got[gi]))
+                print("%s %s: MISMATCH: %d extra events, first '%s'" % (name, mode, len(got) - gi, got[gi]))
                 ok = False
             else:
-                print("L%d %s: PASS, %d events" % (n, mode, len(exp)))
+                print("%s %s: PASS, %d events" % (name, mode, len(exp)))
     sys.exit(0 if ok else 1)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) > 3 and sys.argv[1] == "--check":
-        check(sys.argv[2], int(sys.argv[3]))
+    if len(sys.argv) > 2 and sys.argv[1] == "--check":
+        check(sys.argv[2])
     else:
         write_all(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parent / "data")

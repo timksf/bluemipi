@@ -120,7 +120,8 @@ Checked: the Verilog top builds out of context on an XCKU3P (same HP I/O and clo
 
 ## Verilog tops
 
-`make verilog` writes `Csi2RxConfig` (lanes and `Csi2RxCfg_t` from the make variables) and generates:
+`Csi2RxConfig` takes the lanes and `Csi2RxCfg_t` from the make variables. `make verilog` generates one top, selected by
+`TECH` or `TOP_MODULE`:
 
 | Top | Clocks | Interface |
 | --- | --- | --- |

@@ -21,14 +21,18 @@ Details: [receiver](docs/receiver.md), [registers](docs/registers.md). Diagram s
 ```sh
 git submodule update --init --recursive
 nix develop ./nix
-make -C hdl test                       # all Bluesim tests
-make -C hdl verilog LANES=2 STATS=1    # Verilog tops in hdl/build/verilog, TECH=xilinx/ultrascale_plus for the US+ top
-make -C hdl utilization                # out-of-context Vivado utilization (Vivado on PATH)
-make -C hdl csr_docs                   # regenerate docs/registers.md
+make -C hdl test                                      # all Bluesim tests
+make -C hdl sim RUN_TEST=TestCsi2L2                   # one test
+make -C hdl verilog LANES=2 STATS=1                   # hdl/build/mkMipiCsi2RxS7/verilog
+make -C hdl verilog TECH=xilinx/ultrascale_plus       # mkMipiCsi2RxUsp
+make -C hdl verilog TOP_MODULE=mkMipiCsi2RxBytes      # or mkCsi2CoreTop
+make -C hdl utilization                               # out-of-context Vivado utilization of TOP_MODULE
+make -C hdl csr_docs                                  # regenerate docs/registers.md
 ```
 
-`make verilog` options: `LANES` (1, 2, 4), `STATS` (0, 1), `DEBUG` (0, 1), `AXIS_DEPTH`, `ACLK_MHZ`, `LP_FILTER`,
-`TAPS`. Each output directory holds the top modules and the bsc library modules they use.
+`make verilog` and `make utilization` take `LANES` (1, 2, 4), `STATS` (0, 1), `DEBUG` (0, 1), `AXIS_DEPTH`, `ACLK_MHZ`,
+`LP_FILTER` and `TAPS`. The Verilog also needs the library modules of bsc (`lib/Verilog` of its installation) and of
+bluetech (`rtl` folders) on the search path.
 
 From Bluespec: include `BlueMipi.mk` in a BSVTools project (set `TECH := xilinx/series7` or `xilinx/ultrascale_plus`
 for the front end) and `import BlueMipi :: *;`. It adds the sources, BlueCSR and bluetech, preferring the project's own copies.
