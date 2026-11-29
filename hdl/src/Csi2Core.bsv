@@ -1,5 +1,6 @@
 package Csi2Core;
 
+import BuildVector :: *;
 import ConfigReg :: *;
 import FIFOF :: *;
 import Vector :: *;
@@ -231,15 +232,13 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
 
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_settings;
-        UInt#(3)         m  = w_settings.lanes;
-        UInt#(3)         mx = fromInteger(lanes);
-        UInt#(3)         a  = (m == 1 || m == 2 || m == 4) && m <= mx ? m : mx;
-        Vector#(n, Bool) on = newVector;
-        for(Integer l = 0; l < lanes; l = l + 1)
-            on[l] = fromInteger(l) < a;
+        UInt#(3) m  = w_settings.lanes;
+        UInt#(3) mx = fromInteger(lanes);
+        UInt#(3) a  = (m == 1 || m == 2 || m == 4) && m <= mx ? m : mx;
+        function Bool is_on(Integer l) = fromInteger(l) < a;
         rg_enable  <= w_settings.enable;
         rg_lp_gate <= w_settings.lp_gate;
-        rg_lane_on <= on;
+        rg_lane_on <= genWith(is_on);
         rg_lanes   <= a;
     endrule
 
@@ -263,20 +262,17 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
         rg_arm1  <= arm;
     endrule
 
-    function Bit#(24) newest(Bit#(32) w) = w[31:8];
+    function Bit#(32) window(Bit#(8) b, Bit#(24) hist) = { b, hist };
+    function Bit#(24) newest(Bit#(32) win)             = win[31:8];
 
     //stage 2: sync search in the newest three bytes of a four byte window per lane
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_search;
-        Vector#(n, Bit#(32))         win   = newVector;
-        Vector#(n, Maybe#(UInt#(3))) found = newVector;
-        for(Integer l = 0; l < lanes; l = l + 1) begin
-            win[l]   = { rg_bytes[l], rg_hist[l] };
-            found[l] = csi2_find_sync(newest(win[l]));
-        end
-        rg_hist  <= map(newest, win);
+        Vector#(n, Bit#(32)) win  = zipWith(window, rg_bytes, rg_hist);
+        Vector#(n, Bit#(24)) hist = map(newest, win);
+        rg_hist  <= hist;
         rg_win   <= win;
-        rg_found <= found;
+        rg_found <= map(csi2_find_sync, hist);
         rg_arm2  <= rg_arm1;
     endrule
 
@@ -358,7 +354,7 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
         Bit#(3)           pos  = rg_hpos;
         case(rg_align) matches
             tagged AlignWord .w &&& (w.first || rg_in_hdr): begin
-                Vector#(4, Bit#(8)) h = append(rg_hdr, cons(0, nil));
+                Vector#(4, Bit#(8)) h = append(rg_hdr, vec(0));
                 Bit#(3)             p = w.first ? 0 : rg_hpos;
                 for(Integer i = 0; i < lanes; i = i + 1)
                     if(rg_lane_on[i]) h[p + fromInteger(i)] = w.data[i];

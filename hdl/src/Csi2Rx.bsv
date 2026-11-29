@@ -173,16 +173,14 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
 
     Csi2RxSettings_t#(n) s = rg_settings;
 
+    function Bool is_armed(SyncBitIfc#(Bit#(1)) s) = s.read == 1;
+
     //byte clock side
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_byte;
-        Csi2ByteSettings_t#(n) c     = rg_settings_x;
-        Vector#(n, Bool)       armed = newVector;
-        for(Integer l = 0; l < lanes; l = l + 1)
-            armed[l] = i_armed_x[l].read == 1;
         i_core.raw(phy.bytes);
-        i_core.settings(c.core);
-        i_core.armed(armed);
+        i_core.settings(rg_settings_x.core);
+        i_core.armed(map(is_armed, i_armed_x));
         rg_cycles <= rg_cycles + 1;
     endrule
 
@@ -340,10 +338,7 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
 
     interface Csi2RxData_ifc data;
         method Action lp(clk, d);
-            Vector#(n, Bit#(2)) v = newVector;
-            for(Integer l = 0; l < lanes; l = l + 1)
-                v[l] = swap(s.invert[l] == 1, d[l]);
-            i_lp.lp(swap(s.clk_invert, clk), v);
+            i_lp.lp(swap(s.clk_invert, clk), zipWith(swap, unpack(truncate(s.invert)), d));
         endmethod
 
         method hs_enable     = map(in_hs, i_lp.state);

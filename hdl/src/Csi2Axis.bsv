@@ -32,10 +32,9 @@ module mkCsi2Axis#(FIFOF#(Csi2Event_t#(n)) f_in)(Csi2Axis_ifc#(n))
     PulseWire              pw_eol <- mkPulseWire;
 
     function Bit#(n) keep_mask(Csi2Count_t#(n) count);
-        Bit#(n) k = 0;
-        for(Integer i = 0; i < valueOf(n); i = i + 1)
-            if(fromInteger(i) < count) k[i] = 1;
-        return k;
+        function Bool is_valid(Integer i) = fromInteger(i) < count;
+        Vector#(n, Bool) keep = genWith(is_valid);
+        return pack(keep);
     endfunction
 
     rule r_payload (f_in.first matches tagged Payload .p);

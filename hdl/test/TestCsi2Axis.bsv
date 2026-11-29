@@ -1,5 +1,6 @@
 package TestCsi2Axis;
 
+import BuildVector :: *;
 import FIFOF :: *;
 import GetPut :: *;
 import Connectable :: *;
@@ -23,7 +24,11 @@ module [Module] mkTestCsi2Axis(TestHelper::TestHandler);
     mkConnection(dut.axis, i_rx.fab);
 
     function Csi2Event_t#(2) pl(Bit#(8) a, Bit#(8) b, Integer cnt, Bool last) =
-        tagged Payload Csi2Payload_t { data: cons(a, cons(b, nil)), count: fromInteger(cnt), last: last };
+        tagged Payload Csi2Payload_t {
+            data:  vec(a, b),
+            count: fromInteger(cnt),
+            last:  last
+        };
 
     //expected beats: {data, keep, last, user}
     function Tuple4#(Bit#(16), Bit#(2), Bool, Bit#(1)) beat(UInt#(8) i);

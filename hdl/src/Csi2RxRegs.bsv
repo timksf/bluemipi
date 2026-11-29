@@ -1,5 +1,6 @@
 package Csi2RxRegs;
 
+import BuildVector :: *;
 import Connectable :: *;
 import Vector :: *;
 
@@ -79,8 +80,8 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
     let rg_exp_wc    <- csr_reg_rw(     'h24, Bit#(16)'(0),          16,                    "WC",          "Line bytes",     "Word count of every line. Zero compares each with the first one of the frame.");
 
     //interrupt sources
-    Vector#(8, String) irq_name = cons("FRAME_START", cons("FRAME_END", cons("ECC_ERROR", cons("CRC_ERROR", cons("FRAME_ERROR", cons("LANE_TIMEOUT", cons("EOT_ABORT", cons("OVERFLOW", nil))))))));
-    Vector#(8, Bool)   irq_ev   = cons(fs, cons(fe, cons(isValid(p.ecc_error), cons(crc_err, cons(w_ev.frame_error != 0, cons(p.lane_timeout, cons(p.eot_abort, cons(w_ev.overflow || w_ev.axis_drop, nil))))))));
+    Vector#(8, String) irq_name = vec("FRAME_START", "FRAME_END", "ECC_ERROR", "CRC_ERROR", "FRAME_ERROR", "LANE_TIMEOUT", "EOT_ABORT", "OVERFLOW");
+    Vector#(8, Bool)   irq_ev   = vec(fs, fe, isValid(p.ecc_error), crc_err, w_ev.frame_error != 0, p.lane_timeout, p.eot_abort, w_ev.overflow || w_ev.axis_drop);
 
     csr_reg_def('h28, "RX_IRQ_STATUS", "Pending interrupt sources, write one to clear");
     csr_reg_def('h2c, "RX_IRQ_ENABLE", "Interrupt sources driving irq");
@@ -92,8 +93,13 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
     end
 
     csr_reg_def('h48, "RX_FRAME_CHECK", "Frame check failures, write one to clear");
-    Vector#(4, String) ferr_name = cons("FS_IN_FRAME", cons("FE_NO_FS", cons("LINE_COUNT", cons("LINE_LENGTH", nil))));
-    Vector#(4, String) ferr_desc = cons("Frame start before the frame end of the previous frame.", cons("Frame end without a frame start.", cons("Frame end after a line count other than EXPECT.LINES.", cons("Line with a word count other than EXPECT.WC or the first line of the frame.", nil))));
+    Vector#(4, String) ferr_name = vec("FS_IN_FRAME", "FE_NO_FS", "LINE_COUNT", "LINE_LENGTH");
+    Vector#(4, String) ferr_desc = vec(
+        "Frame start before the frame end of the previous frame.",
+        "Frame end without a frame start.",
+        "Frame end after a line count other than EXPECT.LINES.",
+        "Line with a word count other than EXPECT.WC or the first line of the frame."
+    );
     for(Integer i = 0; i < 4; i = i + 1) begin
         ReadOnly#(Bool) rg_ferr <- csr_reg_w1c('h48, False,          i, w_ev.frame_error[i] == 1 ? tagged Valid True : tagged Invalid, ferr_name[i], ferr_name[i], ferr_desc[i]);
     end
@@ -191,20 +197,11 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_status;
         if(w_ev.byte_khz matches tagged Valid .k) rg_khz <= k;
-        for(Integer l = 0; l < lanes; l = l + 1)
-            rg_lstate[l] <= pack(w_ev.lane_state[l]);
+        writeVReg(rg_lstate, map(pack, w_ev.lane_state));
         rg_clk_hs <= w_ev.clk_hs;
     endrule
 
-    Vector#(4, UInt#(2)) lane_map = newVector;
-    for(Integer l = 0; l < 4; l = l + 1)
-        lane_map[l] = rg_map[l];
-    Vector#(n, UInt#(9)) tap_set = newVector;
-    for(Integer l = 0; l < lanes; l = l + 1)
-        tap_set[l] = rg_tap[l];
-    Bool irq_line = False;
-    for(Integer i = 0; i < 8; i = i + 1)
-        if(rg_pend[i] && rg_irq_en[i]) irq_line = True;
+    function Bool active(ReadOnly#(Bool) pending, Reg#(Bool) enabled) = pending && enabled;
 
     interface Csi2RxCtrlRegs_ifc ctrl;
         method settings = Csi2RxSettings_t {
@@ -212,11 +209,11 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
             lp_gate:     rg_lp_gate,
             bit_reverse: rg_reverse,
             lanes:       rg_lanes,
-            lane_map:    lane_map,
+            lane_map:    readVReg(rg_map),
             invert:      rg_invert,
             clk_invert:  rg_clk_inv,
             settle:      rg_settle,
-            taps:        tap_set,
+            taps:        readVReg(rg_tap),
             axis_en:     rg_axis_en,
             vc_en:       rg_vc_en,
             dt:          rg_dt,
@@ -230,7 +227,7 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
         endmethod
     endinterface
 
-    method irq = irq_line;
+    method irq = any(id, zipWith(active, rg_pend, rg_irq_en));
 endmodule
 
 interface Csi2RxBlock_ifc#(numeric type n);
