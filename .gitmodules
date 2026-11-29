@@ -1,0 +1,9 @@
+[submodule "dep/bluecsr"]
+	path = dep/bluecsr
+	url = https://github.com/timksf/bluecsr.git
+[submodule "dep/BSVTools"]
+	path = dep/BSVTools
+	url = https://github.com/timksf/BSVTools.git
+[submodule "dep/bluetech"]
+	path = dep/bluetech
+	url = https://github.com/timksf/bluetech.git
