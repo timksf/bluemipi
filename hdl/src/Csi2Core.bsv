@@ -293,7 +293,7 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
         Bool released    = rg_aligned && isValid(rg_release);
         Bool packet_done = rg_aligned && rg_release == tagged Valid True;
 
-        //the byte after the sync is at bit k + 16 one cycle after locking, a byte earlier for an early lane
+        //the byte after the sync is at bit k + 16 one cycle after locking, or k + 8 for an early lane
         for(Integer l = 0; l < lanes; l = l + 1) begin
             Bit#(5) k    = zeroExtend(pack(fromMaybe(0, rg_lock[l])));
             Bit#(5) skip = rg_early[l] ? 8 : 16;
@@ -310,9 +310,9 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
             if(rg_lane_on[l] && may_lock && !isValid(lock[l])) lock[l] = rg_found[l];
         end
 
-        Bool some_locked  = any(id, zipWith(lane_locked, rg_lane_on, lock));
+        Bool some_locked  = any(id, zipWith(lane_locked,  rg_lane_on, lock));
         Bool some_missing = any(id, zipWith(lane_missing, rg_lane_on, lock));
-        Bool some_silent  = any(id, zipWith(lane_silent, rg_lane_on, arm));
+        Bool some_silent  = any(id, zipWith(lane_silent,  rg_lane_on, arm));
 
         Bool complete = !rg_aligned && !some_missing;
         Bool partial  = !rg_aligned && some_missing && some_locked;

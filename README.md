@@ -39,16 +39,17 @@ for the front end) and `import BlueMipi :: *;`. It adds the sources, BlueCSR and
 
 ## Utilization
 
-Out of context on an XC7A200T-2 (Vivado 2025.2, post opt_design), two lanes unless noted, with the 7-series front end, the
-register block on AXI4-Lite and a 512 event AXI4-Stream FIFO; timing met at 125 MHz aclk and 400 MHz HS clock:
+Out of context on an XC7A200T-2 with the 7-series front end and on the Kria K26 (XCK26-2LV) with the UltraScale+ front end
+(Vivado 2025.2, post opt_design). Two lanes unless noted, with the register block on AXI4-Lite and a 512 event AXI4-Stream
+FIFO. Setup timing is met at 125 MHz aclk and 400 MHz HS clock.
 
-| Build | LUTs | FFs | BRAM36 |
-| --- | ---: | ---: | ---: |
-| `STATS=1` | 3397 | 2304 | 2 |
-| `STATS=0` | 1421 | 1558 | 2 |
-| bare packet core, 2 lanes | 618 | 362 | 0 |
-| 4 lanes, `STATS=1` | 3932 | 2679 | 3 |
-| bare packet core, 4 lanes | 918 | 494 | 0 |
+| Build | XC7A200T LUTs | FFs | BRAM36 | XCK26 LUTs | FFs | BRAM36 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `STATS=1` | 3397 | 2304 | 2 | 2889 | 2299 | 2 |
+| `STATS=0` | 1421 | 1558 | 2 | 1348 | 1550 | 2 |
+| bare packet core, 2 lanes | 618 | 362 | 0 | 664 | 357 | 0 |
+| 4 lanes, `STATS=1` | 3932 | 2679 | 3 | 3347 | 2672 | 3 |
+| bare packet core, 4 lanes | 918 | 494 | 0 | 995 | 500 | 0 |
 
 ## Layout
 

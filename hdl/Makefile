@@ -4,7 +4,7 @@
 #   make csr_docs                               regenerate docs/registers.md
 #   make verilog                                Verilog of TOP_MODULE in build/<TOP_MODULE>/verilog
 #   make utilization                            out-of-context Vivado utilization of TOP_MODULE (src/synth/script)
-#   make verilog TECH=xilinx/ultrascale_plus    front end technology, xilinx/series7 by default
+#   make verilog TECH=xilinx/ultrascale_plus    front end technology, xilinx/series7 by default (generic in Bluesim)
 #   make verilog TOP_MODULE=mkMipiCsi2RxBytes   other tops in src/synth: mkMipiCsi2RxBytes, mkCsi2CoreTop
 
 # build configuration of the tops (src/synth/Csi2RxConfig.bsv)
@@ -17,7 +17,8 @@ LP_FILTER  ?= 2
 TAPS       ?= 13
 CONFIG     := LANES STATS DEBUG AXIS_DEPTH ACLK_MHZ LP_FILTER TAPS
 
-TECH ?= xilinx/series7
+# the Xilinx cells are Verilog imports, Bluesim takes the generic ones
+TECH ?= $(if $(filter VERILOG,$(SIM_TYPE)),xilinx/series7,generic)
 ifeq ($(TECH),xilinx/ultrascale_plus)
 TOP_MODULE ?= mkMipiCsi2RxUsp
 PART       ?= xcku3p-ffvb676-2-e

@@ -11,7 +11,7 @@ import DphyLp :: *;
 module [Module] mkTestDphyLp(TestHelper::TestHandler);
     DphyLp_ifc#(2)             dut    <- mkDphyLp(2);
     Reg#(Bit#(2))              rg_clk <- mkReg('b11);
-    Reg#(Vector#(2, Bit#(2)))  rg_d   <- mkReg(replicate('b11));
+    Reg#(Vector#(2, Bit#(2)))  rg_d   <- mkReg(replicate('b00));
     Reg#(Vector#(2, UInt#(8))) rg_sot <- mkReg(replicate(0));
     Reg#(Vector#(2, UInt#(8))) rg_eot <- mkReg(replicate(0));
     Reg#(Vector#(2, UInt#(8))) rg_esc <- mkReg(replicate(0));
@@ -52,6 +52,9 @@ module [Module] mkTestDphyLp(TestHelper::TestHandler);
     endseq;
 
     Stmt s = seq
+        //reset ends inside a burst, the lane waits for the first LP-11
+        hold('b00, 40);
+        check(!dut.armed[0] && dut.state[0] == LP_WAIT_STOP, "not armed before the first stop");
         hold('b11, 10);
         check(dut.state[0] == LP_STOP, "stop after LP-11");
         //regular start: LP-01, LP-00, burst, back to LP-11

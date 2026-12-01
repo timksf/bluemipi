@@ -6,6 +6,9 @@ import FIFOF :: *;
 import Vector :: *;
 import AXI4_Stream :: *;
 
+import CellIfc :: *;
+import sync2 :: *;
+
 import Csi2Axis :: *;
 import Csi2Core :: *;
 import DphyFrontEnd :: *;
@@ -95,7 +98,7 @@ typedef struct {
 interface Csi2RxData_ifc#(numeric type n);
     (* always_enabled *)
     method Action                    lp(Bit#(2) clk, Vector#(n, Bit#(2)) data);     //asynchronous LP levels {n, p} per physical lane
-    method Vector#(n, Bool)          hs_enable;                                     //per physical lane in an HS burst
+    method Vector#(n, Bool)          hs_enable;                                     //per physical lane, in an HS burst or without LP gating
     method Bool                      clk_hs_enable;                                 //the clock lane reads LP-00 or HS
     method Action                    capture_raw;                                   //the next 1024 byte clocks also leave as Raw events
     method Maybe#(Csi2Event_t#(n))   decoded;                                       //every event, no backpressure
@@ -121,8 +124,6 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
         Div#(dw, 8, n),
         Add#(n, a__, 4)
     );
-    Integer lanes = valueOf(n);
-
     Clock clk_ctl  <- exposeCurrentClock;
     Reset rst_ctl  <- exposeCurrentReset;
     Clock clk_byte = phy.clk_byte;
@@ -133,7 +134,7 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
     Reg#(Csi2ByteSettings_t#(n))       rg_settings_x <- mkSyncReg(unpack(0), clk_ctl, rst_ctl, clk_byte);
     Reg#(Csi2ByteStatus_t)             rg_stat_x     <- mkSyncReg(unpack(0), clk_byte, rst_byte, clk_ctl);
     SyncFIFOIfc#(Csi2Event_t#(n))      f_cross       <- mkSyncBRAMFIFO(512, clk_byte, rst_byte, clk_ctl, rst_ctl);
-    Vector#(n, SyncBitIfc#(Bit#(1)))   i_armed_x     <- replicateM(mkSyncBit(clk_ctl, rst_ctl, clk_byte));
+    Sync2_ifc#(n)                      i_armed_x     <- sync2_from_cc(clk_byte);
     Reg#(Maybe#(Vector#(n, UInt#(9)))) rg_taps       <- mkReg(tagged Invalid, clocked_by clk_byte, reset_by rst_byte);
     Reg#(Bool)                         rg_byte_raw   <- mkReg(False, clocked_by clk_byte, reset_by rst_byte);
     Reg#(UInt#(32))                    rg_cycles     <- mkReg(0,     clocked_by clk_byte, reset_by rst_byte);
@@ -171,14 +172,12 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
 
     Csi2RxSettings_t#(n) s = rg_settings;
 
-    function Bool is_armed(SyncBitIfc#(Bit#(1)) s) = s.read == 1;
-
     //byte clock side
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_byte;
         i_core.raw(phy.bytes);
         i_core.settings(rg_settings_x.core);
-        i_core.armed(map(is_armed, i_armed_x));
+        i_core.armed(unpack(i_armed_x.read));
         rg_cycles <= rg_cycles + 1;
     endrule
 
@@ -244,8 +243,7 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_lp;
         i_lp.settle(s.settle);
-        for(Integer l = 0; l < lanes; l = l + 1)
-            i_armed_x[l].send(pack(i_lp.armed[l]));
+        i_armed_x.send(pack(i_lp.armed));
     endrule
 
     //byte clock frequency once per millisecond, a strobe per byte clock overflow
@@ -350,8 +348,11 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
         else if(i_axis.line_end) rg_ax_cur <= rg_ax_cur + 1;
     endrule
 
+    //without LP gating the lanes may never leave HS, so their receivers stay on
+    Bool free_run = s.enable && !s.lp_gate;
+
     function Bit#(2) swap(Bool inv, Bit#(2) v) = inv ? { v[0], v[1] } : v;
-    function Bool    in_hs(DphyLaneState_t st) = st == LP_HS;
+    function Bool    hs_on(DphyLaneState_t st) = free_run || st == LP_HS;
 
     method Action settings(x);
         rg_settings <= x;
@@ -378,7 +379,7 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
             i_lp.lp(swap(s.clk_invert, clk), zipWith(swap, unpack(truncate(s.invert)), d));
         endmethod
 
-        method hs_enable     = map(in_hs, i_lp.state);
+        method hs_enable     = map(hs_on, i_lp.state);
         method clk_hs_enable = i_lp.clk_levels == lp_00;
 
         method Action capture_raw;

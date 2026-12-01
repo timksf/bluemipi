@@ -37,12 +37,12 @@ interface LpFilter_ifc;
 endinterface
 
 //synchronizer and glitch filter, takes a level that was stable for filter + 1 cycles
-module mkLpFilter#(Integer filter)(LpFilter_ifc);
-    Reg#(Bit#(2))  rg_meta  <- mkReg(lp_11);
-    Reg#(Bit#(2))  rg_sync  <- mkReg(lp_11);
-    Reg#(Bit#(2))  rg_cand  <- mkReg(lp_11);
+module mkLpFilter#(Integer filter, Bit#(2) reset_level)(LpFilter_ifc);
+    Reg#(Bit#(2))  rg_meta  <- mkReg(reset_level);
+    Reg#(Bit#(2))  rg_sync  <- mkReg(reset_level);
+    Reg#(Bit#(2))  rg_cand  <- mkReg(reset_level);
     Reg#(UInt#(4)) rg_count <- mkReg(0);
-    Reg#(Bit#(2))  rg_out   <- mkReg(lp_11);
+    Reg#(Bit#(2))  rg_out   <- mkReg(reset_level);
     Wire#(Bit#(2)) w_in     <- mkBypassWire;
 
     (* fire_when_enabled, no_implicit_conditions *)
@@ -68,94 +68,122 @@ module mkLpFilter#(Integer filter)(LpFilter_ifc);
     method levels = rg_out;
 endmodule
 
+interface DphyLane_ifc;
+    method Action          sample(Bit#(2) v);
+    method Action          settle(UInt#(8) cycles);
+    method Bool            armed;
+    method DphyLaneState_t state;
+    method Bool            sot;
+    method Bool            eot;
+    method Bool            esc;
+endinterface
+
 /*
- * D-PHY low-power state of n data lanes and the clock lane, in a free-running control clock as the HS clock may stop.
- * A lane also leaves stop directly on LP-00, because a shunt-loaded LP-01 can be too weak to see. It is armed from
- * the end of the settle time (T_HS-SETTLE) until LP-11.
+ * Low-power state of one data lane. It also leaves stop directly on LP-00, because a shunt-loaded LP-01 can be too
+ * weak to see. The lane is armed from the end of the settle time (T_HS-SETTLE) until LP-11. The filter resets to
+ * LP-00, so only a real LP-11 ends the wait for stop.
  */
-module mkDphyLp#(Integer filter)(DphyLp_ifc#(n));
-    LpFilter_ifc                         i_clk    <- mkLpFilter(filter);
-    Vector#(n, LpFilter_ifc)             i_data   <- replicateM(mkLpFilter(filter));
-    Reg#(Vector#(n, DphyLaneState_t))    rg_state <- mkReg(replicate(LP_WAIT_STOP));
-    Reg#(Vector#(n, Bool))               rg_sot   <- mkReg(replicate(False));
-    Reg#(Vector#(n, Bool))               rg_eot   <- mkReg(replicate(False));
-    Reg#(Vector#(n, Bool))               rg_esc   <- mkReg(replicate(False));
-    Reg#(Vector#(n, UInt#(8)))           rg_hs    <- mkReg(replicate(0));      //cycles in LP_HS, saturating
-    Reg#(Vector#(n, Bool))               rg_armed <- mkReg(replicate(False));
-    Wire#(UInt#(8))                      w_settle <- mkBypassWire;
+module mkDphyLane#(Integer filter)(DphyLane_ifc);
+    LpFilter_ifc          i_filter <- mkLpFilter(filter, lp_00);
+    Reg#(DphyLaneState_t) rg_state <- mkReg(LP_WAIT_STOP);
+    Reg#(UInt#(8))        rg_hs    <- mkReg(0);             //cycles in LP_HS, saturating
+    Reg#(Bool)            rg_armed <- mkReg(False);
+    Reg#(Bool)            rg_sot   <- mkReg(False);
+    Reg#(Bool)            rg_eot   <- mkReg(False);
+    Reg#(Bool)            rg_esc   <- mkReg(False);
+    Wire#(UInt#(8))       w_settle <- mkBypassWire;
 
     (* fire_when_enabled, no_implicit_conditions *)
-    rule r_lanes;
-        Vector#(n, DphyLaneState_t) st  = rg_state;
-        Vector#(n, Bool)            sot = replicate(False);
-        Vector#(n, Bool)            eot = replicate(False);
-        Vector#(n, Bool)            esc = replicate(False);
-        for(Integer l = 0; l < valueOf(n); l = l + 1) begin
-            Bit#(2) v = i_data[l].levels;
-            case(st[l])
-                LP_WAIT_STOP: begin
-                    if(v == lp_11) st[l] = LP_STOP;
+    rule r_state;
+        Bit#(2)         v    = i_filter.levels;
+        DphyLaneState_t next = rg_state;
+        Bool            sot  = False;
+        Bool            eot  = False;
+        Bool            esc  = False;
+        case(rg_state)
+            LP_WAIT_STOP: begin
+                if(v == lp_11) next = LP_STOP;
+            end
+            LP_STOP: begin
+                if(v == lp_01) begin
+                    next = LP_HS_REQUEST;
+                    sot  = True;
+                end else if(v == lp_00) begin
+                    next = LP_HS;
+                    sot  = True;
+                end else if(v == lp_10) begin
+                    next = LP_ESCAPE;
+                    esc  = True;
                 end
-                LP_STOP: begin
-                    if(v == lp_01) begin
-                        st[l]  = LP_HS_REQUEST;
-                        sot[l] = True;
-                    end else if(v == lp_00) begin
-                        st[l]  = LP_HS;
-                        sot[l] = True;
-                    end else if(v == lp_10) begin
-                        st[l]  = LP_ESCAPE;
-                        esc[l] = True;
-                    end
+            end
+            LP_HS_REQUEST: begin
+                if(v == lp_00)      next = LP_HS;
+                else if(v == lp_11) next = LP_STOP;
+            end
+            LP_HS: begin
+                if(v == lp_11) begin
+                    next = LP_STOP;
+                    eot  = True;
                 end
-                LP_HS_REQUEST: begin
-                    if(v == lp_00)      st[l] = LP_HS;
-                    else if(v == lp_11) st[l] = LP_STOP;
-                end
-                LP_HS: begin
-                    if(v == lp_11) begin
-                        st[l]  = LP_STOP;
-                        eot[l] = True;
-                    end
-                end
-                LP_ESCAPE: begin
-                    if(v == lp_11) st[l] = LP_STOP;
-                end
-            endcase
-        end
+            end
+            LP_ESCAPE: begin
+                if(v == lp_11) next = LP_STOP;
+            end
+        endcase
 
-        Vector#(n, UInt#(8)) hs    = rg_hs;
-        Vector#(n, Bool)     armed = newVector;
-        for(Integer l = 0; l < valueOf(n); l = l + 1) begin
-            Bool in_hs = st[l] == LP_HS;
-            if(!in_hs)                 hs[l] = 0;
-            else if(hs[l] != maxBound) hs[l] = hs[l] + 1;
-            armed[l] = in_hs && hs[l] > w_settle;
-        end
+        Bool     in_hs = next == LP_HS;
+        UInt#(8) hs    = in_hs ? satPlus(Sat_Bound, rg_hs, 1) : 0;
+        rg_state <= next;
         rg_hs    <= hs;
-        rg_armed <= armed;
-        rg_state <= st;
+        rg_armed <= in_hs && hs > w_settle;
         rg_sot   <= sot;
         rg_eot   <= eot;
         rg_esc   <= esc;
     endrule
 
-    method Action lp(clk, data);
-        i_clk.sample(clk);
-        for(Integer l = 0; l < valueOf(n); l = l + 1)
-            i_data[l].sample(data[l]);
+    method Action sample(v);
+        i_filter.sample(v);
     endmethod
 
     method Action settle(cycles);
         w_settle <= cycles;
     endmethod
 
-    method armed      = rg_armed;
-    method state      = rg_state;
+    method armed = rg_armed;
+    method state = rg_state;
+    method sot   = rg_sot;
+    method eot   = rg_eot;
+    method esc   = rg_esc;
+endmodule
+
+//D-PHY low-power state of n data lanes and the clock lane, in a free-running control clock as the HS clock may stop
+module mkDphyLp#(Integer filter)(DphyLp_ifc#(n));
+    LpFilter_ifc             i_clk   <- mkLpFilter(filter, lp_11);
+    Vector#(n, DphyLane_ifc) i_lanes <- replicateM(mkDphyLane(filter));
+
+    function Bool            get_armed(DphyLane_ifc l) = l.armed;
+    function DphyLaneState_t get_state(DphyLane_ifc l) = l.state;
+    function Bool            get_sot(DphyLane_ifc l)   = l.sot;
+    function Bool            get_eot(DphyLane_ifc l)   = l.eot;
+    function Bool            get_esc(DphyLane_ifc l)   = l.esc;
+
+    method Action lp(clk, data);
+        i_clk.sample(clk);
+        for(Integer l = 0; l < valueOf(n); l = l + 1)
+            i_lanes[l].sample(data[l]);
+    endmethod
+
+    method Action settle(cycles);
+        for(Integer l = 0; l < valueOf(n); l = l + 1)
+            i_lanes[l].settle(cycles);
+    endmethod
+
+    method armed      = map(get_armed, i_lanes);
+    method state      = map(get_state, i_lanes);
     method clk_hs     = i_clk.levels != lp_11;
-    method sot        = rg_sot;
-    method eot        = rg_eot;
-    method esc        = rg_esc;
+    method sot        = map(get_sot, i_lanes);
+    method eot        = map(get_eot, i_lanes);
+    method esc        = map(get_esc, i_lanes);
     method clk_levels = i_clk.levels;
 endmodule
 

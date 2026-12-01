@@ -59,7 +59,7 @@ swapped, the clock lane inversion only swaps its LP pair.
 
 ## D-PHY LP states
 
-`DphyLp` leaves stop on LP-01, or directly on LP-00 since a shunt-loaded LP-01 can be too weak to see, and arms a
+After reset a lane waits for its first LP-11. `DphyLp` leaves stop on LP-01, or directly on LP-00 since a shunt-loaded LP-01 can be too weak to see, and arms a
 lane once LP-00 has lasted the settle time (`RX_LP_SETTLE`), until it returns to LP-11. LP-10 from stop is an
 escape entry and does not arm. The settle time keeps the HS receivers' output during the LP-01/LP-00 bridge from
 producing false syncs, and it must stay shorter than the HS-zero period: on a PA200T at 125 MHz (24 ns filter)
@@ -101,7 +101,7 @@ and both LP receivers on the same pins, so no resistor network and no separate L
   CLKDIV), both on the same source. The clock pair must be on a global clock capable pin pair.
 - Data lanes: HSRX_O -> IDELAYE3 (DELAY_FORMAT COUNT, VAR_LOAD, 512 taps from `RX_TAPS`, EN_VTC low) -> ISERDESE3 DDR
   1:8 in component mode.
-- LP: LPRX_O_P/N of every pair go to the receiver; its `hs_enable` (data lane in HS) and `clk_hs_enable` (clock lane
+- LP: LPRX_O_P/N of every pair go to the receiver; its `hs_enable` (data lane in HS, or `LP_GATE` off) and `clk_hs_enable` (clock lane
   reads LP-00 or HS) drive HSRX_DISABLE, which switches the HS receiver and its 100 Ω termination per lane, as D-PHY
   requires for LP-11 detection.
 - Constraints: IOSTANDARD MIPI_DPHY_DCI on all pairs (the bank needs its DCI reference), `create_clock` on the clock
