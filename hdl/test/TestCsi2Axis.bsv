@@ -46,7 +46,9 @@ module [Module] mkTestCsi2Axis(TestHelper::TestHandler);
         let p <- i_rx.pkg.get;
         match { .d, .k, .l, .u } = beat(rg_beat);
         Bit#(16) masked = k == 'b01 ? zeroExtend(p.data[7:0]) : p.data;
-        if(masked != d || p.keep != k || p.last != l || p.user != u || p.id != 'h2b) begin
+        Bool data_ok = masked == d && p.keep == k;
+        Bool side_ok = p.last == l && p.user == u && p.id == 'h2b;
+        if(!data_ok || !side_ok) begin
             $display("ERROR: beat %0d data %04x keep %b last %0d user %0d id %02x", rg_beat, p.data, p.keep, p.last, p.user, p.id);
             rg_err <= rg_err + 1;
         end

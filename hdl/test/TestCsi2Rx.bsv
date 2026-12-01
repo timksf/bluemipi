@@ -13,9 +13,8 @@ import TestHelper :: *;
 import BlueMipi :: *;
 
 /*
- * csi2_rx_block with a front end replaying test/data/csi2_rx.hex (csi2_stim.py) in the system clock, HS only.
- * Pass 1 forwards everything, pass 2 filters VC 0 / DT 0x2B and expects 3 lines per frame. Without stats
- * (TestCsi2RxMin) the statistics registers read zero.
+ * csi2_rx_block with a front end replaying test/data/csi2_rx.hex, HS only. Pass 1 forwards everything,
+ * pass 2 filters VC 0 / DT 0x2B and expects 3 lines per frame.
  */
 (* synthesize *)
 module [Module] mkTestCsi2Rx(TestHelper::TestHandler);
@@ -96,8 +95,7 @@ module [Module] mkTestCsi2RxWith#(Bool stats)(TestHelper::TestHandler);
         endaction
     endseq;
 
-    //statistics registers read zero without stats
-    //names avoid the word error, BSVTools fails a test that logs it
+    //zero without stats, the names avoid the word error because BSVTools fails a test that logs it
     function Stmt expect_stat(String name, Bit#(32) addr, Bit#(32) want) = expect_rd(name, addr, stats ? want : 0);
 
     function Stmt pass = seq

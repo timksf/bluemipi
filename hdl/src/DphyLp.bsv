@@ -10,6 +10,12 @@ typedef enum {
     LP_ESCAPE           //LP-10 from stop, until LP-11
 } DphyLaneState_t deriving(Bits, Eq, FShow);
 
+//LP levels as {n, p}
+Bit#(2) lp_00 = 'b00;
+Bit#(2) lp_01 = 'b10;
+Bit#(2) lp_10 = 'b01;
+Bit#(2) lp_11 = 'b11;
+
 (* always_ready *)
 interface DphyLp_ifc#(numeric type n);
     (* always_enabled *)
@@ -32,21 +38,23 @@ endinterface
 
 //synchronizer and glitch filter, takes a level that was stable for filter + 1 cycles
 module mkLpFilter#(Integer filter)(LpFilter_ifc);
-    Reg#(Bit#(2))  rg_meta  <- mkReg('b11);
-    Reg#(Bit#(2))  rg_sync  <- mkReg('b11);
-    Reg#(Bit#(2))  rg_cand  <- mkReg('b11);
+    Reg#(Bit#(2))  rg_meta  <- mkReg(lp_11);
+    Reg#(Bit#(2))  rg_sync  <- mkReg(lp_11);
+    Reg#(Bit#(2))  rg_cand  <- mkReg(lp_11);
     Reg#(UInt#(4)) rg_count <- mkReg(0);
-    Reg#(Bit#(2))  rg_out   <- mkReg('b11);
+    Reg#(Bit#(2))  rg_out   <- mkReg(lp_11);
     Wire#(Bit#(2)) w_in     <- mkBypassWire;
 
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_filter;
+        Bool changed = rg_sync != rg_cand;
+        Bool stable  = rg_count == fromInteger(filter);
         rg_meta <= w_in;
         rg_sync <= rg_meta;
-        if(rg_sync != rg_cand) begin
+        if(changed) begin
             rg_cand  <= rg_sync;
             rg_count <= 0;
-        end else if(rg_count == fromInteger(filter)) begin
+        end else if(stable) begin
             rg_out <= rg_cand;
         end else begin
             rg_count <= rg_count + 1;
@@ -61,9 +69,9 @@ module mkLpFilter#(Integer filter)(LpFilter_ifc);
 endmodule
 
 /*
- * D-PHY low-power state of n data lanes and the clock lane, in a free-running control clock because the HS clock may
- * stop. A shunt-loaded LP-01 can be too weak to see, so a lane also leaves stop directly on LP-00. It is armed from the
- * end of the settle time (T_HS-SETTLE), which hides the HS receiver output of the LP-01/LP-00 bridge, until LP-11.
+ * D-PHY low-power state of n data lanes and the clock lane, in a free-running control clock as the HS clock may stop.
+ * A lane also leaves stop directly on LP-00, because a shunt-loaded LP-01 can be too weak to see. It is armed from
+ * the end of the settle time (T_HS-SETTLE) until LP-11.
  */
 module mkDphyLp#(Integer filter)(DphyLp_ifc#(n));
     LpFilter_ifc                         i_clk    <- mkLpFilter(filter);
@@ -83,41 +91,46 @@ module mkDphyLp#(Integer filter)(DphyLp_ifc#(n));
         Vector#(n, Bool)            eot = replicate(False);
         Vector#(n, Bool)            esc = replicate(False);
         for(Integer l = 0; l < valueOf(n); l = l + 1) begin
-            Bit#(2) v = i_data[l].levels;       //{n, p}: 'b11 LP-11, 'b10 LP-01, 'b01 LP-10, 'b00 LP-00
+            Bit#(2) v = i_data[l].levels;
             case(st[l])
-                LP_WAIT_STOP: if(v == 'b11) st[l] = LP_STOP;
+                LP_WAIT_STOP: begin
+                    if(v == lp_11) st[l] = LP_STOP;
+                end
                 LP_STOP: begin
-                    if(v == 'b10) begin
+                    if(v == lp_01) begin
                         st[l]  = LP_HS_REQUEST;
                         sot[l] = True;
-                    end else if(v == 'b00) begin
+                    end else if(v == lp_00) begin
                         st[l]  = LP_HS;
                         sot[l] = True;
-                    end else if(v == 'b01) begin
+                    end else if(v == lp_10) begin
                         st[l]  = LP_ESCAPE;
                         esc[l] = True;
                     end
                 end
                 LP_HS_REQUEST: begin
-                    if(v == 'b00)      st[l] = LP_HS;
-                    else if(v == 'b11) st[l] = LP_STOP;
+                    if(v == lp_00)      st[l] = LP_HS;
+                    else if(v == lp_11) st[l] = LP_STOP;
                 end
                 LP_HS: begin
-                    if(v == 'b11) begin
+                    if(v == lp_11) begin
                         st[l]  = LP_STOP;
                         eot[l] = True;
                     end
                 end
-                LP_ESCAPE: if(v == 'b11) st[l] = LP_STOP;
+                LP_ESCAPE: begin
+                    if(v == lp_11) st[l] = LP_STOP;
+                end
             endcase
         end
 
         Vector#(n, UInt#(8)) hs    = rg_hs;
         Vector#(n, Bool)     armed = newVector;
         for(Integer l = 0; l < valueOf(n); l = l + 1) begin
-            if(st[l] != LP_HS)    hs[l] = 0;
-            else if(hs[l] != 255) hs[l] = hs[l] + 1;
-            armed[l] = st[l] == LP_HS && hs[l] > w_settle;
+            Bool in_hs = st[l] == LP_HS;
+            if(!in_hs)                 hs[l] = 0;
+            else if(hs[l] != maxBound) hs[l] = hs[l] + 1;
+            armed[l] = in_hs && hs[l] > w_settle;
         end
         rg_hs    <= hs;
         rg_armed <= armed;
@@ -139,7 +152,7 @@ module mkDphyLp#(Integer filter)(DphyLp_ifc#(n));
 
     method armed      = rg_armed;
     method state      = rg_state;
-    method clk_hs     = i_clk.levels != 'b11;
+    method clk_hs     = i_clk.levels != lp_11;
     method sot        = rg_sot;
     method eot        = rg_eot;
     method esc        = rg_esc;

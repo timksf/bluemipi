@@ -6,7 +6,6 @@ import FIFOF :: *;
 import Vector :: *;
 import AXI4_Stream :: *;
 
-import Ctrl :: *;
 import Csi2Axis :: *;
 import Csi2Core :: *;
 import DphyFrontEnd :: *;
@@ -67,7 +66,7 @@ Csi2Strobes_t csi2_no_strobes = Csi2Strobes_t {
 //strobes, and the lane states as levels
 typedef struct {
     Csi2Strobes_t               packet;
-    Bit#(4)                     frame_error;        //frame start in a frame, frame end without start, line count, line length
+    Bit#(4)                     frame_error;        //bits of RX_FRAME_CHECK
     Maybe#(UInt#(16))           frame_lines;        //at the frame end of a checked frame
     Bool                        overflow;           //an event was dropped in the byte clock domain
     Bool                        axis_drop;
@@ -80,9 +79,6 @@ typedef struct {
     Vector#(n, DphyLaneState_t) lane_state;
     Bool                        clk_hs;
 } Csi2RxEvents_t#(numeric type n) deriving(Bits, Eq, FShow);
-
-typedef Ctrl_ifc#(Csi2RxSettings_t#(n), Csi2RxEvents_t#(n))     Csi2RxCtrl_ifc#(numeric type n);
-typedef CtrlRegs_ifc#(Csi2RxSettings_t#(n), Csi2RxEvents_t#(n)) Csi2RxCtrlRegs_ifc#(numeric type n);
 
 typedef struct {
     Csi2CoreSettings_t   core;
@@ -107,15 +103,17 @@ interface Csi2RxData_ifc#(numeric type n);
     interface AXI4_Stream_Wr_Fab#(TMul#(n, 8), 1) axis;
 endinterface
 
+(* always_ready *)
 interface Csi2Rx_ifc#(numeric type n);
+    (* always_enabled *)
+    method Action                settings(Csi2RxSettings_t#(n) s);      //current configuration
+    method Csi2RxEvents_t#(n)    events;                                //single cycle strobes
     interface Csi2RxData_ifc#(n) data;
-    interface Csi2RxCtrl_ifc#(n) ctrl;
 endinterface
 
 /*
- * CSI-2 receiver for up to n D-PHY data lanes behind a front end. mkCsi2Core (byte clock) -> SyncBRAMFIFO ->
- * control clock: classify -> frame checks and VC/DT filter -> AXI4-Stream. It keeps no software visible state,
- * the registers are csi2_rx_regs.
+ * CSI-2 receiver for up to n D-PHY data lanes behind a front end, without software visible state (csi2_rx_regs).
+ * mkCsi2Core (byte clock) -> SyncBRAMFIFO -> classify -> frame checks, VC/DT filter -> AXI4-Stream (control clock)
  */
 module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
     provisos(
@@ -257,7 +255,7 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
         Bool             tick = rg_ms == fromInteger(cfg.ms_cycles - 1);
         rg_ms      <= tick ? 0 : rg_ms + 1;
         rg_khz     <= tick ? tagged Valid (st.cycles - rg_cyc_ms) : tagged Invalid;
-        rg_cyc_ms  <= tick ? st.cycles : rg_cyc_ms;
+        if(tick) rg_cyc_ms <= st.cycles;
         rg_ovf     <= st.overflows != rg_ovf_was;
         rg_ovf_was <= st.overflows;
     endrule
@@ -276,23 +274,28 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
         Bool          vc_on = False;
         case(w_event.wget) matches
             tagged Valid (tagged Header .h): begin
+                Bool is_start = csi2_is_frame_start(h.dt);
+                Bool is_long  = csi2_is_long(h.dt);
+                Bool dt_match = ((h.dt ^ s.dt) & s.dt_mask) == 0;
                 vc_on       = s.vc_en[h.vc] == 1;
                 p.header    = True;
                 p.corrected = h.corrected;
                 p.vc        = h.vc;
                 p.dt        = h.dt;
                 p.wc        = h.wc;
-                if(csi2_is_long(h.dt)) pass = vc_on && ((h.dt ^ s.dt) & s.dt_mask) == 0;
-                fwd         = csi2_is_frame_start(h.dt) ? vc_on : (csi2_is_long(h.dt) && pass);
+                if(is_long) pass = vc_on && dt_match;
+                fwd         = (is_start && vc_on) || (is_long && pass);
             end
-            tagged Valid (tagged Payload .x):      fwd = rg_pass;
+            tagged Valid (tagged Payload .x): begin
+                fwd = rg_pass;
+            end
             tagged Valid (tagged LongEnd .ok): begin
                 p.crc = tagged Valid ok;
                 fwd   = rg_pass;
             end
-            tagged Valid (tagged EccError .d):     p.ecc_error    = tagged Valid d;
-            tagged Valid (tagged LaneTimeout):     p.lane_timeout = True;
-            tagged Valid (tagged EotAbort):        p.eot_abort    = True;
+            tagged Valid (tagged EccError .d): p.ecc_error    = tagged Valid d;
+            tagged Valid (tagged LaneTimeout): p.lane_timeout = True;
+            tagged Valid (tagged EotAbort):    p.eot_abort    = True;
         endcase
         rg_pkt   <= p;
         rg_vc_on <= vc_on;
@@ -304,16 +307,29 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_frame;
         Csi2Strobes_t p    = rg_pkt;
-        Bool          fs   = p.header && csi2_is_frame_start(p.dt) && rg_vc_on;
-        Bool          fe   = p.header && csi2_is_frame_end(p.dt) && rg_vc_on;
-        Bool          line = p.header && csi2_is_long(p.dt) && rg_pass && rg_frame;
-        Bit#(16)      want = s.exp_wc != 0 ? s.exp_wc : fromMaybe(p.wc, rg_line_wc);
-        Bool          more = s.exp_lines != 0 && rg_lines != s.exp_lines;
-        rg_ferr    <= { pack(line && p.wc != want), pack(fe && rg_frame && more), pack(fe && !rg_frame), pack(fs && rg_frame) };
-        rg_flines  <= fe && rg_frame ? tagged Valid rg_lines : tagged Invalid;
-        rg_frame   <= fs || (rg_frame && !fe);
-        rg_lines   <= fs ? 0 : (line ? rg_lines + 1 : rg_lines);
-        rg_line_wc <= fs ? tagged Invalid : (line && !isValid(rg_line_wc) ? tagged Valid p.wc : rg_line_wc);
+        Bool          fs   = p.header && rg_vc_on && csi2_is_frame_start(p.dt);
+        Bool          fe   = p.header && rg_vc_on && csi2_is_frame_end(p.dt);
+        Bool          line = p.header && rg_pass && rg_frame && csi2_is_long(p.dt);
+
+        Bool     frame_end   = fe && rg_frame;
+        Bool     fs_in_frame = fs && rg_frame;
+        Bool     fe_no_fs    = fe && !rg_frame;
+        Bool     bad_count   = s.exp_lines != 0 && rg_lines != s.exp_lines;
+        Bit#(16) want_wc     = s.exp_wc != 0 ? s.exp_wc : fromMaybe(p.wc, rg_line_wc);
+        Bool     bad_length  = p.wc != want_wc;
+        rg_ferr   <= { pack(line && bad_length), pack(frame_end && bad_count), pack(fe_no_fs), pack(fs_in_frame) };
+        rg_flines <= frame_end ? tagged Valid rg_lines : tagged Invalid;
+
+        if(fs)      rg_frame <= True;
+        else if(fe) rg_frame <= False;
+
+        if(fs) begin
+            rg_lines   <= 0;
+            rg_line_wc <= tagged Invalid;
+        end else if(line) begin
+            rg_lines   <= rg_lines + 1;
+            rg_line_wc <= tagged Valid fromMaybe(p.wc, rg_line_wc);
+        end
     endrule
 
     //stage 2: forwarded events into the AXI4-Stream FIFO, dropped when it is full
@@ -329,12 +345,33 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
 
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_axis_lines;
-        rg_ax_cur <= i_axis.frame_start ? 0 : (i_axis.line_end ? rg_ax_cur + 1 : rg_ax_cur);
-        rg_ax_fl  <= i_axis.frame_start ? tagged Valid rg_ax_cur : tagged Invalid;
+        rg_ax_fl <= i_axis.frame_start ? tagged Valid rg_ax_cur : tagged Invalid;
+        if(i_axis.frame_start)   rg_ax_cur <= 0;
+        else if(i_axis.line_end) rg_ax_cur <= rg_ax_cur + 1;
     endrule
 
     function Bit#(2) swap(Bool inv, Bit#(2) v) = inv ? { v[0], v[1] } : v;
     function Bool    in_hs(DphyLaneState_t st) = st == LP_HS;
+
+    method Action settings(x);
+        rg_settings <= x;
+    endmethod
+
+    method events = Csi2RxEvents_t {
+        packet:           rg_pkt,
+        frame_error:      rg_ferr,
+        frame_lines:      rg_flines,
+        overflow:         rg_ovf,
+        axis_drop:        rg_ax_drop,
+        axis_frame:       i_axis.frame_start,
+        axis_line:        i_axis.line_end,
+        axis_frame_lines: rg_ax_fl,
+        byte_khz:         rg_khz,
+        hs_burst:         i_lp.sot[0],
+        escape:           any(id, i_lp.esc),
+        lane_state:       i_lp.state,
+        clk_hs:           i_lp.clk_hs
+    };
 
     interface Csi2RxData_ifc data;
         method Action lp(clk, d);
@@ -342,7 +379,7 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
         endmethod
 
         method hs_enable     = map(in_hs, i_lp.state);
-        method clk_hs_enable = i_lp.clk_levels == 'b00;
+        method clk_hs_enable = i_lp.clk_levels == lp_00;
 
         method Action capture_raw;
             rg_raw <= !rg_raw;
@@ -351,28 +388,6 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
         method decoded = w_event.wget;
         method timeout = w_snap.wget;
         interface axis = i_axis.axis;
-    endinterface
-
-    interface Csi2RxCtrl_ifc ctrl;
-        method Action settings(Csi2RxSettings_t#(n) x);
-            rg_settings <= x;
-        endmethod
-
-        method events = Csi2RxEvents_t {
-            packet:           rg_pkt,
-            frame_error:      rg_ferr,
-            frame_lines:      rg_flines,
-            overflow:         rg_ovf,
-            axis_drop:        rg_ax_drop,
-            axis_frame:       i_axis.frame_start,
-            axis_line:        i_axis.line_end,
-            axis_frame_lines: rg_ax_fl,
-            byte_khz:         rg_khz,
-            hs_burst:         i_lp.sot[0],
-            escape:           any(id, i_lp.esc),
-            lane_state:       i_lp.state,
-            clk_hs:           i_lp.clk_hs
-        };
     endinterface
 endmodule
 

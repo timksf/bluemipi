@@ -23,8 +23,8 @@
 | `xilinx/ultrascale_plus/DphyRxUsp` | `mkDphyRxUsp` | UltraScale+ HP bank front end with IBUFDS_DPHY, HS and LP on the same pins (untested) |
 | `BlueMipi` | | Single import of all but the front ends |
 
-`mkCsi2Rx` keeps no software visible state: settings come in and single-cycle event strobes go out through a
-`Ctrl_ifc` (the control plane convention of bluerf, `Ctrl.bsv`), and `csi2_rx_regs` holds the registers.
+`mkCsi2Rx` keeps no software visible state. It takes the current `settings` and returns single-cycle `events` strobes,
+`csi2_rx_regs` holds the registers and `csi2_rx_block` connects the two.
 `Csi2RxCfg_t` selects the build:
 
 | Field | Meaning |
@@ -145,4 +145,4 @@ Checked: the Verilog top builds out of context on an XCKU3P (same HP I/O and clo
 
 Verified on a PA200T-Starlite (XC7A200T, bank 13) with an OV5640 over two lanes: 0 CRC and ECC errors, 0 lane
 timeouts with LP gating, 480 or 1080 lines per frame on the AXI4-Stream output at 111, 420 and 672 Mb/s per lane;
-the filter, the frame checks and a gated clock lane work. The board integration lives in the PA200T repository.
+the filter, the frame checks and a gated clock lane work.

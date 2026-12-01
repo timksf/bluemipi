@@ -2,10 +2,7 @@ package DphyFrontEnd;
 
 import Vector :: *;
 
-/*
- * HS front end of one FPGA family, in the byte clock (lane rate / 8). The LP levels reach the receiver separately,
- * because their pins depend on the board or the family.
- */
+//HS front end of one FPGA family in the byte clock (lane rate / 8), the LP pins are separate
 (* always_ready *)
 interface DphyFrontEnd_ifc#(numeric type n);
     interface Clock clk_byte;

@@ -11,9 +11,8 @@ import Csi2Core :: *;
 typedef 16384 Csi2StimWords;
 
 /*
- * Replays test/data/csi2_L<n>_free.hex (lp_gate off) and then csi2_L<n>_lp.hex (lp_gate on) into mkCsi2Core and
- * prints every event, csi2_stim.py --check compares the log.
- * lanes only carries the lane count n. mkCsi2TestWith runs m of n built lanes through a lane map and inversion.
+ * Replays csi2_L<n>_free.hex (lp_gate off) and csi2_L<n>_lp.hex (lp_gate on) into mkCsi2Core and prints every event
+ * for csi2_stim.py --check. mkCsi2TestWith runs m of n built lanes through a lane map and inversion.
  */
 module mkCsi2Test#(Vector#(n, Bit#(0)) lanes)(TestHelper::TestHandler)
     provisos(
@@ -70,8 +69,9 @@ module mkCsi2TestWith#(Vector#(n, Bit#(0)) lanes, Integer m, Vector#(4, UInt#(2)
             tagged Payload .p: begin
                 //bytes beyond count belong to the CRC or the trail, they are masked
                 Vector#(n, Bit#(8)) d = p.data;
-                for(Integer i = 0; i < valueOf(n); i = i + 1)
+                for(Integer i = 0; i < valueOf(n); i = i + 1) begin
                     if(fromInteger(i) >= p.count) d[i] = 0;
+                end
                 Bit#(32) v = zeroExtend(pack(d));
                 if(m == 1)      $display("P %02x %0d %0d", v[7:0], p.count, p.last ? 1 : 0);
                 else if(m == 2) $display("P %04x %0d %0d", v[15:0], p.count, p.last ? 1 : 0);

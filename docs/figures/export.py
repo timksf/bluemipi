@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Export block-diagram.drawio as an editable .drawio.svg (adapted from bluerf docs/asic/figures/export.py).
+"""Export block-diagram.drawio as an editable .drawio.svg.
 
-draw.io 29 (CLI) writes a PNG fallback image for every HTML label and a transparent background. This keeps
-the draw.io export and replaces each fallback image by a plain <text> fallback (as the repository's other
-.drawio.svg files have), gives the image a white background and compresses the embedded diagram, which draw.io
-reads back unchanged (open the .drawio.svg in draw.io to edit).
+Replaces the PNG label fallbacks of the draw.io export by <text>, sets a white background and compresses the
+embedded diagram.
 
     DRAWIO=/path/to/drawio python3 export.py
 

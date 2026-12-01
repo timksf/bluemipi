@@ -1,19 +1,18 @@
 package Csi2RxRegs;
 
 import BuildVector :: *;
-import Connectable :: *;
 import Vector :: *;
 
 import BlueCSRCore :: *;
 
-import Ctrl :: *;
 import Csi2Core :: *;
 import Csi2Rx :: *;
 import DphyFrontEnd :: *;
 
 interface Csi2RxRegs_ifc#(numeric type n);
-    interface Csi2RxCtrlRegs_ifc#(n) ctrl;
-    method Bool                      irq;
+    method Csi2RxSettings_t#(n) settings;
+    method Action               events(Csi2RxEvents_t#(n) e);
+    method Bool                 irq;
 endinterface
 
 //register map of mkCsi2Rx, 256 bytes, the counters and last packet registers read as zero without stats
@@ -29,8 +28,16 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
     Bool                      fe       = p.header && csi2_is_frame_end(p.dt);
     Bool                      long_p   = p.header && csi2_is_long(p.dt);
     Bool                      short_p  = p.header && !csi2_is_long(p.dt);
+    Bool                      other_p  = short_p && !fs && !fe;
+    Bool                      fixed    = p.header && p.corrected;
+    Bool                      ecc_err  = isValid(p.ecc_error);
     Bool                      crc_ok   = p.crc == tagged Valid True;
     Bool                      crc_err  = p.crc == tagged Valid False;
+    Bool                      frm_err  = w_ev.frame_error != 0;
+    Bool                      dropped  = w_ev.overflow || w_ev.axis_drop;
+
+    function Maybe#(Bool) set_if(Bool c)                          = c ? tagged Valid True : tagged Invalid;
+    function Bool active(ReadOnly#(Bool) pending, Reg#(Bool) ena) = pending && ena;
 
     csr_regmap_def("Csi2Rx", "MIPI CSI-2 receiver");
 
@@ -81,14 +88,14 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
 
     //interrupt sources
     Vector#(8, String) irq_name = vec("FRAME_START", "FRAME_END", "ECC_ERROR", "CRC_ERROR", "FRAME_ERROR", "LANE_TIMEOUT", "EOT_ABORT", "OVERFLOW");
-    Vector#(8, Bool)   irq_ev   = vec(fs, fe, isValid(p.ecc_error), crc_err, w_ev.frame_error != 0, p.lane_timeout, p.eot_abort, w_ev.overflow || w_ev.axis_drop);
+    Vector#(8, Bool)   irq_ev   = vec(fs, fe, ecc_err, crc_err, frm_err, p.lane_timeout, p.eot_abort, dropped);
 
     csr_reg_def('h28, "RX_IRQ_STATUS", "Pending interrupt sources, write one to clear");
     csr_reg_def('h2c, "RX_IRQ_ENABLE", "Interrupt sources driving irq");
     Vector#(8, ReadOnly#(Bool)) rg_pend   = newVector;
     Vector#(8, Reg#(Bool))      rg_irq_en = newVector;
     for(Integer i = 0; i < 8; i = i + 1) begin
-        rg_pend[i]   <- csr_reg_w1c(    'h28, False,                 i, irq_ev[i] ? tagged Valid True : tagged Invalid, irq_name[i], irq_name[i], "Set by the event.");
+        rg_pend[i]   <- csr_reg_w1c(    'h28, False,                 i, set_if(irq_ev[i]),   irq_name[i], irq_name[i],    "Set by the event.");
         rg_irq_en[i] <- csr_reg_rw(     'h2c, False,                 i,                     irq_name[i], irq_name[i],    "Enables the source.");
     end
 
@@ -101,7 +108,7 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
         "Line with a word count other than EXPECT.WC or the first line of the frame."
     );
     for(Integer i = 0; i < 4; i = i + 1) begin
-        ReadOnly#(Bool) rg_ferr <- csr_reg_w1c('h48, False,          i, w_ev.frame_error[i] == 1 ? tagged Valid True : tagged Invalid, ferr_name[i], ferr_name[i], ferr_desc[i]);
+        ReadOnly#(Bool) rg_ferr <- csr_reg_w1c('h48, False,          i, set_if(w_ev.frame_error[i] == 1), ferr_name[i], ferr_name[i], ferr_desc[i]);
     end
 
     if(stats) begin
@@ -141,9 +148,9 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
         csr_reg_def('h5c, "RX_SHORT", "Short packets");
                             csr_reg_counter('h5c, UInt#(32)'(0),         0, short_p,            "COUNT",       "Short",          "Writable, e.g. to clear.");
         csr_reg_def('h60, "RX_ECC_CORRECTED", "Headers with one corrected bit");
-                            csr_reg_counter('h60, UInt#(32)'(0),         0, p.header && p.corrected, "COUNT",  "Corrected",      "Writable, e.g. to clear.");
+                            csr_reg_counter('h60, UInt#(32)'(0),         0, fixed,              "COUNT",       "Corrected",      "Writable, e.g. to clear.");
         csr_reg_def('h64, "RX_ECC_ERRORS", "Rejected headers");
-                            csr_reg_counter('h64, UInt#(32)'(0),         0, isValid(p.ecc_error), "COUNT",     "Rejected",       "Writable, e.g. to clear.");
+                            csr_reg_counter('h64, UInt#(32)'(0),         0, ecc_err,            "COUNT",       "Rejected",       "Writable, e.g. to clear.");
         csr_reg_def('h68, "RX_CRC_OK", "Long packets with a matching CRC");
                             csr_reg_counter('h68, UInt#(32)'(0),         0, crc_ok,             "COUNT",       "CRC good",       "Writable, e.g. to clear.");
         csr_reg_def('h6c, "RX_CRC_ERRORS", "Long packets with a CRC mismatch");
@@ -153,7 +160,7 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
         csr_reg_def('h74, "RX_EOT_ABORTS", "Bursts that ended inside a packet");
                             csr_reg_counter('h74, UInt#(32)'(0),         0, p.eot_abort,        "COUNT",       "Aborts",         "Writable, e.g. to clear.");
         csr_reg_def('h78, "RX_FRAME_ERRORS", "Frame check failures");
-                            csr_reg_counter('h78, UInt#(32)'(0),         0, w_ev.frame_error != 0, "COUNT",    "Frame errors",   "Writable, e.g. to clear.");
+                            csr_reg_counter('h78, UInt#(32)'(0),         0, frm_err,            "COUNT",       "Frame errors",   "Writable, e.g. to clear.");
         csr_reg_def('h7c, "RX_AXIS_DROPS", "Events dropped because the AXI4-Stream FIFO was full");
                             csr_reg_counter('h7c, UInt#(32)'(0),         0, w_ev.axis_drop,     "COUNT",       "Drops",          "Writable, e.g. to clear.");
         csr_reg_def('h80, "RX_HS_BURSTS", "HS bursts started on physical lane 0");
@@ -183,7 +190,7 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
                 rg_long_vc <= p.vc;
                 rg_long_wc <= p.wc;
             end
-            if(short_p && !fs && !fe) begin
+            if(other_p) begin
                 rg_short_dt <= p.dt;
                 rg_short_vc <= p.vc;
                 rg_short_d  <= p.wc;
@@ -201,31 +208,27 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
         rg_clk_hs <= w_ev.clk_hs;
     endrule
 
-    function Bool active(ReadOnly#(Bool) pending, Reg#(Bool) enabled) = pending && enabled;
+    method settings = Csi2RxSettings_t {
+        enable:      rg_enable,
+        lp_gate:     rg_lp_gate,
+        bit_reverse: rg_reverse,
+        lanes:       rg_lanes,
+        lane_map:    readVReg(rg_map),
+        invert:      rg_invert,
+        clk_invert:  rg_clk_inv,
+        settle:      rg_settle,
+        taps:        readVReg(rg_tap),
+        axis_en:     rg_axis_en,
+        vc_en:       rg_vc_en,
+        dt:          rg_dt,
+        dt_mask:     rg_dt_mask,
+        exp_lines:   rg_exp_lines,
+        exp_wc:      rg_exp_wc
+    };
 
-    interface Csi2RxCtrlRegs_ifc ctrl;
-        method settings = Csi2RxSettings_t {
-            enable:      rg_enable,
-            lp_gate:     rg_lp_gate,
-            bit_reverse: rg_reverse,
-            lanes:       rg_lanes,
-            lane_map:    readVReg(rg_map),
-            invert:      rg_invert,
-            clk_invert:  rg_clk_inv,
-            settle:      rg_settle,
-            taps:        readVReg(rg_tap),
-            axis_en:     rg_axis_en,
-            vc_en:       rg_vc_en,
-            dt:          rg_dt,
-            dt_mask:     rg_dt_mask,
-            exp_lines:   rg_exp_lines,
-            exp_wc:      rg_exp_wc
-        };
-
-        method Action events(Csi2RxEvents_t#(n) e);
-            w_ev <= e;
-        endmethod
-    endinterface
+    method Action events(e);
+        w_ev <= e;
+    endmethod
 
     method irq = any(id, zipWith(active, rg_pend, rg_irq_en));
 endmodule
@@ -245,7 +248,15 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_block#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#
     Csi2Rx_ifc#(n)     i_rx   <- liftModule(mkCsi2Rx(cfg, phy));
     Csi2RxRegs_ifc#(n) i_regs <- csi2_rx_regs(cfg.taps, cfg.stats);
 
-    mkConnection(i_regs.ctrl, i_rx.ctrl);
+    (* fire_when_enabled, no_implicit_conditions *)
+    rule r_settings;
+        i_rx.settings(i_regs.settings);
+    endrule
+
+    (* fire_when_enabled, no_implicit_conditions *)
+    rule r_events;
+        i_regs.events(i_rx.events);
+    endrule
 
     interface data = i_rx.data;
     method irq     = i_regs.irq;

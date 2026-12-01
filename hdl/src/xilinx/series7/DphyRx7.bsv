@@ -17,10 +17,9 @@ interface DphyRx7_ifc#(numeric type n);
 endinterface
 
 /*
- * D-PHY high-speed receive front end for n data lanes on 7-series HR banks (XAPP894 circuit).
- * clk_p/clk_n -> IBUFDS -> BUFIO (ISERDESE2 CLK/CLKB) and BUFR /4 (byte clock, CLKDIV).
- * Lane pads -> IBUFDS -> IDELAYE2 (VAR_LOAD) -> ISERDESE2 DDR 1:8. The clock lane must run continuously.
- * The LP levels come from separate HSUL_12 pins outside this module.
+ * D-PHY HS front end for 7-series HR banks (XAPP894 circuit), the LP levels come from separate pins.
+ * Clock lane -> IBUFDS -> BUFIO (ISERDESE2 CLK/CLKB) and BUFR /4 (byte clock)
+ * Data lane -> IBUFDS -> IDELAYE2 (VAR_LOAD) -> ISERDESE2 DDR 1:8
  */
 module mkDphyRx7#(Clock clk_p, Clock clk_n)(DphyRx7_ifc#(n));
     Integer lanes = valueOf(n);
@@ -28,7 +27,7 @@ module mkDphyRx7#(Clock clk_p, Clock clk_n)(DphyRx7_ifc#(n));
     Reset rst_sys <- exposeCurrentReset;
 
     IBUFDS_Config cfg_buf = defaultValue;
-    cfg_buf.p_DIFF_TERM    = "FALSE";       //the board has 150 ohm shunts
+    cfg_buf.p_DIFF_TERM    = "FALSE";       //the XAPP894 shunts terminate
     cfg_buf.p_IBUF_LOW_PWR = "FALSE";
 
     Clock clk_hs   <- ibufds_clock(cfg_buf, clk_p, clk_n);
@@ -51,7 +50,7 @@ module mkDphyRx7#(Clock clk_p, Clock clk_n)(DphyRx7_ifc#(n));
 
     Reg#(UInt#(5))                   rg_settle <- mkReg(16, clocked_by clk_div, reset_by rst_div);
 
-    //the deserializers stay in reset for sixteen byte clocks after the byte clock reset is released
+    //hold the deserializers in reset for sixteen byte clocks
     rule r_settle (rg_settle != 0);
         rg_settle <= rg_settle - 1;
         i_ser_rst.assertReset;
@@ -66,6 +65,7 @@ module mkDphyRx7#(Clock clk_p, Clock clk_n)(DphyRx7_ifc#(n));
     endrule
 
     function Bit#(8) get_q(ISERDESE2_Ddr8_ifc s) = s.q;
+    function Bit#(5) clamp_taps(UInt#(9) t)      = t > 31 ? 31 : truncate(pack(t));
 
     method Action data(p, n);
         for(Integer l = 0; l < lanes; l = l + 1) begin
@@ -82,7 +82,7 @@ module mkDphyRx7#(Clock clk_p, Clock clk_n)(DphyRx7_ifc#(n));
 
         method Action load_taps(taps);
             for(Integer l = 0; l < lanes; l = l + 1)
-                i_delays[l].load(taps[l] > 31 ? 31 : truncate(pack(taps[l])));
+                i_delays[l].load(clamp_taps(taps[l]));
         endmethod
     endinterface
 endmodule

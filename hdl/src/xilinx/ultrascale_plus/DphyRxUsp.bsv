@@ -21,10 +21,10 @@ interface DphyRxUsp_ifc#(numeric type n);
 endinterface
 
 /*
- * D-PHY receive front end for n data lanes on UltraScale+ HP banks (MIPI_DPHY_DCI), not yet tested on hardware.
- * IBUFDS_DPHY has the HS receiver and both LP receivers of a pair on the same pins.
- * Clock lane HSRX_O -> BUFGCE (ISERDESE3 CLK, CLK_B inverted) and BUFGCE_DIV /4 (byte clock, CLKDIV).
- * Data lane HSRX_O -> IDELAYE3 (COUNT, VAR_LOAD) -> ISERDESE3 DDR 1:8.
+ * D-PHY HS and LP front end for UltraScale+ HP banks (MIPI_DPHY_DCI), IBUFDS_DPHY receives both on the same pins.
+ * Not yet tested on hardware.
+ * Clock lane -> HSRX_O -> BUFGCE (ISERDESE3 CLK, CLK_B inverted) and BUFGCE_DIV /4 (byte clock)
+ * Data lane -> HSRX_O -> IDELAYE3 (COUNT, VAR_LOAD) -> ISERDESE3 DDR 1:8
  */
 module mkDphyRxUsp#(Clock clk_p, Clock clk_n)(DphyRxUsp_ifc#(n));
     Integer lanes = valueOf(n);
@@ -64,7 +64,7 @@ module mkDphyRxUsp#(Clock clk_p, Clock clk_n)(DphyRxUsp_ifc#(n));
 
     Reg#(UInt#(5))                   rg_settle <- mkReg(16, clocked_by clk_div, reset_by rst_div);
 
-    //the deserializers stay in reset for sixteen byte clocks after the byte clock reset is released
+    //hold the deserializers in reset for sixteen byte clocks
     rule r_settle (rg_settle != 0);
         rg_settle <= rg_settle - 1;
         i_ser_rst.assertReset;

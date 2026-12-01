@@ -44,13 +44,13 @@ typedef struct {
 } Csi2Timeout_t#(numeric type n) deriving(Bits, Eq, FShow);
 
 typedef union tagged {
-    Csi2Header_t        Header;     //every accepted header, long and short
+    Csi2Header_t        Header;         //every accepted header, long and short
     Csi2Payload_t#(n)   Payload;
-    Bool                LongEnd;    //CRC matched
-    Bit#(24)            EccError;   //uncorrectable header bytes {wc, di}
+    Bool                LongEnd;        //CRC matched
+    Bit#(24)            EccError;       //uncorrectable header bytes {wc, di}
     void                LaneTimeout;    //some lanes locked without the others
-    void                EotAbort;   //the burst ended inside a packet
-    Vector#(n, Bit#(8)) Raw;        //mapped lane bytes while capturing
+    void                EotAbort;       //the burst ended inside a packet
+    Vector#(n, Bit#(8)) Raw;            //mapped lane bytes while capturing
 } Csi2Event_t#(numeric type n) deriving(Bits, Eq, FShow);
 
 //header ECC, Hamming code over {wc hi, wc lo, di}
@@ -65,8 +65,7 @@ function Bit#(6) csi2_ecc(Bit#(24) d);
     return p;
 endfunction
 
-//error pattern of an ECC syndrome, Invalid when more than one bit is wrong
-//a flipped parity bit leaves the data intact
+//error pattern of an ECC syndrome, zero for a flipped parity bit, Invalid for more than one wrong bit
 function Maybe#(Bit#(24)) csi2_ecc_fix(Bit#(6) syndrome);
     Maybe#(Bit#(24)) r = tagged Invalid;
     if(syndrome == 0) r = tagged Valid 0;
@@ -163,15 +162,13 @@ interface Csi2Core_ifc#(numeric type n);
 endinterface
 
 /*
- * CSI-2 packet core for 1, 2 or 4 data lanes in the byte clock. Each cycle takes one deserialized byte per lane,
- * the first bit in bit 0. Seven pipeline stages (docs/receiver.md) lock and deskew the lanes and decode the packets.
- * The link cannot be stalled, so a full output drops the word and pulses overflow. snapshot builds the timeout output.
+ * CSI-2 packet core in the byte clock, one deserialized byte per lane and cycle, the first bit in bit 0.
+ * The stages are described in docs/receiver.md. The link cannot be stalled, so a full output drops the word.
  */
 module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
-    if(valueOf(n) != 1 && valueOf(n) != 2 && valueOf(n) != 4)
-        errorM("mkCsi2Core: 1, 2 or 4 lanes");
-
-    Integer lanes = valueOf(n);
+    Integer lanes    = valueOf(n);
+    Bool    lanes_ok = lanes == 1 || lanes == 2 || lanes == 4;
+    if(!lanes_ok) errorM("mkCsi2Core: 1, 2 or 4 lanes");
 
     Wire#(Vector#(n, Bit#(8)))         w_raw      <- mkBypassWire;
     Wire#(Csi2CoreSettings_t)          w_settings <- mkBypassWire;
@@ -232,14 +229,15 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
 
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_settings;
-        UInt#(3) m  = w_settings.lanes;
-        UInt#(3) mx = fromInteger(lanes);
-        UInt#(3) a  = (m == 1 || m == 2 || m == 4) && m <= mx ? m : mx;
-        function Bool is_on(Integer l) = fromInteger(l) < a;
+        UInt#(3) built     = fromInteger(lanes);
+        UInt#(3) requested = w_settings.lanes;
+        Bool     supported = requested == 1 || requested == 2 || requested == 4;
+        UInt#(3) active    = supported && requested <= built ? requested : built;
+        function Bool is_on(Integer l) = fromInteger(l) < active;
         rg_enable  <= w_settings.enable;
         rg_lp_gate <= w_settings.lp_gate;
         rg_lane_on <= genWith(is_on);
-        rg_lanes   <= a;
+        rg_lanes   <= active;
     endrule
 
     //stage 1: lane map, polarity and bit order, a lane mapped beyond the build reads as idle
@@ -250,11 +248,14 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
         for(Integer l = 0; l < lanes; l = l + 1) begin
             Bit#(8) b = 0;
             Bool    a = False;
-            for(Integer q = 0; q < lanes; q = q + 1)
-                if(w_settings.lane_map[l] == fromInteger(q)) begin
-                    b = w_settings.invert[q] == 1 ? ~w_raw[q] : w_raw[q];
+            for(Integer q = 0; q < lanes; q = q + 1) begin
+                Bool selected = w_settings.lane_map[l] == fromInteger(q);
+                Bool inverted = w_settings.invert[q] == 1;
+                if(selected) begin
+                    b = inverted ? ~w_raw[q] : w_raw[q];
                     a = w_armed[q];
                 end
+            end
             bytes[l] = w_settings.bit_reverse ? reverseBits(b) : b;
             arm[l]   = a;
         end
@@ -276,56 +277,56 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
         rg_arm2  <= rg_arm1;
     endrule
 
+    function Bool lane_locked(Bool on, Maybe#(UInt#(3)) lock)  = on && isValid(lock);
+    function Bool lane_missing(Bool on, Maybe#(UInt#(3)) lock) = on && !isValid(lock);
+    function Bool lane_silent(Bool on, Bool arm)               = on && !arm;
+
     //stage 3: lock and deskew, the release from stage 6 is the only loop
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_lock;
+        Vector#(n, Bool)             arm   = rg_arm2;
         Vector#(n, Maybe#(UInt#(3))) lock  = rg_lock;
         Vector#(n, Bool)             early = rg_early;
         Vector#(n, Bool)             used  = rg_used;
-        Vector#(n, Bool)             arm   = rg_arm2;
         Vector#(n, Bit#(8))          word  = newVector;
-        Bool                         lost  = False;
-        Bool                         any   = False;
-        Bool                         all   = True;
 
-        //the byte after the sync is at bit k+16 one cycle after locking, a byte earlier for an early lane
+        Bool released    = rg_aligned && isValid(rg_release);
+        Bool packet_done = rg_aligned && rg_release == tagged Valid True;
+
+        //the byte after the sync is at bit k + 16 one cycle after locking, a byte earlier for an early lane
         for(Integer l = 0; l < lanes; l = l + 1) begin
-            Bit#(5) sh = rg_early[l] ? 8 : 16;
-            word[l] = rg_lane_on[l] ? (rg_win[l] >> (zeroExtend(pack(fromMaybe(0, rg_lock[l]))) + sh))[7:0] : 0;
-            if(rg_lane_on[l] && !arm[l]) lost = True;
-            if(!arm[l]) used[l] = False;
-            if(rg_aligned && rg_release == tagged Valid True && arm[l]) used[l] = True;
+            Bit#(5) k    = zeroExtend(pack(fromMaybe(0, rg_lock[l])));
+            Bit#(5) skip = rg_early[l] ? 8 : 16;
+            Bit#(8) b    = (rg_win[l] >> (k + skip))[7:0];
+            word[l] = rg_lane_on[l] ? b : 0;
         end
-        lost = lost && rg_aligned && rg_lp_gate;
 
         //with LP gating a lane locks once per burst
         for(Integer l = 0; l < lanes; l = l + 1) begin
-            Bool may = rg_lane_on[l] && (!rg_lp_gate || (arm[l] && !used[l]));
-            if(!isValid(lock[l]) && may) lock[l] = rg_found[l];
-            if(rg_lane_on[l] && isValid(lock[l]))  any = True;
-            if(rg_lane_on[l] && !isValid(lock[l])) all = False;
-        end
-        Bool timeout = !rg_aligned && !all && any && rg_waiting;
-        Bool clear   = !rg_enable || lost || timeout || (rg_aligned && isValid(rg_release));
+            if(!arm[l])          used[l] = False;
+            else if(packet_done) used[l] = True;
 
-        if(timeout && f_timeout.notFull) f_timeout.enq(0);
-        rg_snap <= !snapshot || !timeout ? tagged Invalid : tagged Valid Csi2Timeout_t {
-            win:    rg_win,
-            locked: map(isValid, rg_lock),
-            offs:   map(fromMaybe(0), rg_lock),
-            armed:  arm,
-            since:  rg_since
-        };
-
-        if(rg_aligned) begin
-            lock  = rg_lock;
-            early = rg_early;
-        end else if(all) begin
-            early = map(isValid, rg_lock);
+            Bool may_lock = !rg_lp_gate || (arm[l] && !used[l]);
+            if(rg_lane_on[l] && may_lock && !isValid(lock[l])) lock[l] = rg_found[l];
         end
+
+        Bool some_locked  = any(id, zipWith(lane_locked, rg_lane_on, lock));
+        Bool some_missing = any(id, zipWith(lane_missing, rg_lane_on, lock));
+        Bool some_silent  = any(id, zipWith(lane_silent, rg_lane_on, arm));
+
+        Bool complete = !rg_aligned && !some_missing;
+        Bool partial  = !rg_aligned && some_missing && some_locked;
+        Bool timeout  = partial && rg_waiting;
+        Bool lost     = rg_aligned && rg_lp_gate && some_silent;
+        Bool clear    = !rg_enable || lost || timeout || released;
+
         if(clear) begin
             lock  = replicate(tagged Invalid);
             early = replicate(False);
+        end else if(rg_aligned) begin
+            lock = rg_lock;
+        end else if(complete) begin
+            early = map(isValid, rg_lock);
         end
 
         Csi2Word_t#(n) aligned = Csi2Word_t {
@@ -336,10 +337,22 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
         else if(rg_aligned) rg_align <= tagged AlignWord aligned;
         else                rg_align <= tagged AlignNone;
 
-        rg_aligned <= !clear && (rg_aligned || all);
-        rg_first   <= !clear && !rg_aligned && all;
-        rg_waiting <= !clear && !rg_aligned && !all && any;
-        rg_since   <= !arm[0] ? 0 : (rg_since == maxBound ? rg_since : rg_since + 1);
+        Csi2Timeout_t#(n) snap = Csi2Timeout_t {
+            win:    rg_win,
+            locked: map(isValid, rg_lock),
+            offs:   map(fromMaybe(0), rg_lock),
+            armed:  arm,
+            since:  rg_since
+        };
+        rg_snap <= snapshot && timeout ? tagged Valid snap : tagged Invalid;
+        if(timeout && f_timeout.notFull) f_timeout.enq(0);
+
+        if(!arm[0])                   rg_since <= 0;
+        else if(rg_since != maxBound) rg_since <= rg_since + 1;
+
+        rg_aligned <= !clear && (rg_aligned || complete);
+        rg_first   <= !clear && complete;
+        rg_waiting <= !clear && partial;
         rg_lock    <= lock;
         rg_early   <= early;
         rg_used    <= used;
@@ -356,13 +369,14 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
             tagged AlignWord .w &&& (w.first || rg_in_hdr): begin
                 Vector#(4, Bit#(8)) h = append(rg_hdr, vec(0));
                 Bit#(3)             p = w.first ? 0 : rg_hpos;
-                for(Integer i = 0; i < lanes; i = i + 1)
+                for(Integer i = 0; i < lanes; i = i + 1) begin
                     if(rg_lane_on[i]) h[p + fromInteger(i)] = w.data[i];
+                end
                 rg_hdr <= take(h);
                 pos  = p + pack(rg_lanes);
-                hdr  = pos != 4;
                 body = pos == 4;
-                if(pos == 4) out = tagged PktHeader tuple2({ h[2], h[1], h[0] }, h[3]);
+                hdr  = !body;
+                if(body) out = tagged PktHeader tuple2({ h[2], h[1], h[0] }, h[3]);
             end
             tagged AlignWord .w &&& rg_in_body: out = tagged PktBody w.data;
             tagged AlignLost: begin
@@ -391,7 +405,7 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
         Maybe#(Bool)      rel    = tagged Invalid;
         Bool              active = rg_active;
         UInt#(17)         left   = rg_left;
-        UInt#(17)         m      = zeroExtend(rg_lanes);
+        UInt#(17)         width  = zeroExtend(rg_lanes);
         case(rg_chk) matches
             tagged PktChecked { .d, .syndrome }: begin
                 if(csi2_ecc_fix(syndrome) matches tagged Valid .e) begin
@@ -416,19 +430,20 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
                 Maybe#(UInt#(2)) lo      = tagged Invalid;
                 Maybe#(UInt#(2)) hi      = tagged Invalid;
                 for(Integer i = 0; i < lanes; i = i + 1) begin
-                    UInt#(17) k = fromInteger(i);
-                    if(rg_lane_on[i] && rg_left > k + 2)  payload[i] = 1;
-                    if(rg_lane_on[i] && rg_left == k + 2) lo = tagged Valid fromInteger(i);
-                    if(rg_lane_on[i] && rg_left == k + 1) hi = tagged Valid fromInteger(i);
+                    UInt#(17) k  = fromInteger(i);
+                    Bool      on = rg_lane_on[i];
+                    if(on && rg_left >  k + 2) payload[i] = 1;
+                    if(on && rg_left == k + 2) lo         = tagged Valid fromInteger(i);
+                    if(on && rg_left == k + 1) hi         = tagged Valid fromInteger(i);
                 end
                 out = tagged DecBody Csi2BodyWord_t {
                     data:    data,
                     payload: payload,
                     crc_lo:  lo,
                     crc_hi:  hi,
-                    last:    rg_left <= m + 2
+                    last:    rg_left <= width + 2
                 };
-                left = rg_left > m ? rg_left - m : 0;
+                left = rg_left > width ? rg_left - width : 0;
                 if(isValid(hi)) begin
                     active = False;
                     rel    = tagged Valid True;
@@ -457,15 +472,17 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
                 crc    = 'hffff;
             end
             tagged DecBody .b: begin
-                Csi2Count_t#(n) count = 0;
-                for(Integer i = 0; i < lanes; i = i + 1)
+                Csi2Count_t#(n) count   = 0;
+                Maybe#(Bool)    verdict = tagged Invalid;
+                for(Integer i = 0; i < lanes; i = i + 1) begin
                     if(b.payload[i] == 1) begin
                         crc   = csi2_crc_byte(crc, b.data[i]);
                         count = count + 1;
                     end
-                if(b.crc_lo matches tagged Valid .i) lo = b.data[i];
-                Maybe#(Bool) verdict = tagged Invalid;
+                end
+                if(b.crc_lo matches tagged Valid .i) lo      = b.data[i];
                 if(b.crc_hi matches tagged Valid .i) verdict = tagged Valid ({ b.data[i], lo } == crc);
+
                 if(count != 0) begin
                     Csi2Payload_t#(n) payload = Csi2Payload_t {
                         data:  b.data,
@@ -484,32 +501,35 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
         rg_crc_out <= out;
     endrule
 
-    //output: a held CRC verdict, the stream, timeouts, raw bytes
-    //the slot after a packet end is always empty, so a held verdict does not clash with the stream
+    //output in priority order, the slot after a packet end is always empty for the held CRC verdict
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_out;
-        Maybe#(Csi2Event_t#(n)) e = rg_crc_out.ev;
+        Maybe#(Csi2Event_t#(n)) ev = tagged Invalid;
         if(rg_end matches tagged Valid .ok) begin
-            e = tagged Valid tagged LongEnd ok;
-            if(isValid(rg_crc_out.ev)) pw_clash.send;
-        end
-        if(!isValid(e) && f_timeout.notEmpty) begin
-            e = tagged Valid tagged LaneTimeout;
+            ev = tagged Valid tagged LongEnd ok;
+        end else if(isValid(rg_crc_out.ev)) begin
+            ev = rg_crc_out.ev;
+        end else if(f_timeout.notEmpty) begin
+            ev = tagged Valid tagged LaneTimeout;
             f_timeout.deq;
+        end else if(rg_capture != 0) begin
+            ev = tagged Valid tagged Raw rg_bytes;
         end
-        if(!isValid(e) && rg_capture != 0) e = tagged Valid tagged Raw rg_bytes;
-        if(e matches tagged Valid .x) w_emit.wset(x);
+        if(ev matches tagged Valid .x) w_emit.wset(x);
+        if(isValid(rg_end) && isValid(rg_crc_out.ev)) pw_clash.send;
         rg_end <= rg_crc_out.long_end;
 
         if(pw_capture)           rg_capture <= 1024;
         else if(rg_capture != 0) rg_capture <= rg_capture - 1;
     endrule
 
+    Bool dropped = isValid(w_emit.wget) && !f_out.notFull;
+
     rule r_enq (w_emit.wget matches tagged Valid .x &&& f_out.notFull);
         f_out.enq(x);
     endrule
 
-    rule r_overflow ((isValid(w_emit.wget) && !f_out.notFull) || pw_clash);
+    rule r_overflow (dropped || pw_clash);
         pw_ovf.send;
     endrule
 

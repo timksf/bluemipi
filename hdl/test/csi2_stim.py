@@ -1,15 +1,12 @@
 #!/usr/bin/env python3
 """Stimulus and expected events for the CSI-2 core tests (TestCsi2L1, TestCsi2L2, TestCsi2L4).
 
-For n lanes and two modes it writes data/csi2_L<n>_<mode>.hex, one 40-bit word per byte clock:
-lane l's byte (first bit in bit 0) at bits 8l+7:8l and its LP "armed" flag at bit 32+l, and
-data/csi2_L<n>_<mode>.txt with the events the core must print.
-  free: clean idle, lp_gate off (the original HS-only test)
-  lp:   idle with fake sync patterns outside the bursts and one burst that ends inside a packet, lp_gate on
-  L4m2: the L2 stimulus on physical lanes 2 and 0 (logical 0 and 1) of a 4 lane build, lanes 0 and 2
-        inverted, lanes 1 and 3 carrying junk with sync patterns and random armed flags
-  csi2_rx.hex: a two-lane HS-only stream for TestCsi2Rx, 16 bits per byte clock: two frames on VC 0,
-        one on VC 1, embedded data, a generic short packet, a line of the wrong length, a frame end without start
+data/csi2_L<n>_<mode>.hex holds one 40-bit word per byte clock, lane l's byte (first bit in bit 0) at bits
+8l+7:8l and its armed flag at bit 32+l, data/csi2_L<n>_<mode>.txt the expected events.
+  free: clean idle, lp_gate off
+  lp:   fake syncs outside the bursts and one aborted burst, lp_gate on
+  L4m2: the L2 stimulus on physical lanes 2 and 0 of a 4 lane build, both inverted, junk on lanes 1 and 3
+  csi2_rx.hex: two-lane HS-only stream for TestCsi2Rx, 16 bits per byte clock
 Usage: csi2_stim.py                       generate all
        csi2_stim.py --check <log>          check a simulation log, a core test against its events, others for PASS
 """
@@ -206,7 +203,11 @@ def remap(words2, m, phys, lane_map, invert, seed):
     for w in words2:
         v = 0
         for p in range(phys):
-            v |= rng.randint(0, 255) << (8 * p) if rng.random() < 0.7 else (0x00 if rng.random() < 0.5 else 0xB8) << (8 * p)
+            if rng.random() < 0.7:
+                junk = rng.randint(0, 255)
+            else:
+                junk = 0x00 if rng.random() < 0.5 else 0xB8
+            v |= junk << (8 * p)
             v |= rng.randint(0, 1) << (32 + p)
         for l in range(m):
             p = lane_map[l]

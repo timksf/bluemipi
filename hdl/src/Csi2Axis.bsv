@@ -15,9 +15,8 @@ interface Csi2Axis_ifc#(numeric type n);
 endinterface
 
 /*
- * CSI-2 events to AXI4-Stream video (UG934), one beat per payload word of n bytes. tlast ends a line (long packet),
- * tuser[0] marks the first beat of a frame, tid is the data type and tdest the virtual channel. Packets with a CRC
- * error still leave. Backpressure stalls the input FIFO.
+ * CSI-2 events to AXI4-Stream video (UG934), one beat per payload word. tlast ends a line, tuser[0] starts a frame,
+ * tid is the data type and tdest the virtual channel. Packets with a CRC error still leave.
  */
 module mkCsi2Axis#(FIFOF#(Csi2Event_t#(n)) f_in)(Csi2Axis_ifc#(n))
     provisos(
@@ -37,6 +36,13 @@ module mkCsi2Axis#(FIFOF#(Csi2Event_t#(n)) f_in)(Csi2Axis_ifc#(n))
         return pack(keep);
     endfunction
 
+    function Bool is_payload(Csi2Event_t#(n) ev);
+        return case(ev) matches
+            tagged Payload .*: True;
+            default:           False;
+        endcase;
+    endfunction
+
     rule r_payload (f_in.first matches tagged Payload .p);
         f_in.deq;
         i_tx.pkg.put(AXI4_Stream_Pkg {
@@ -51,21 +57,17 @@ module mkCsi2Axis#(FIFOF#(Csi2Event_t#(n)) f_in)(Csi2Axis_ifc#(n))
         if(p.last) pw_eol.send;
     endrule
 
-    rule r_other (!(f_in.first matches tagged Payload .p ? True : False));
-        let x = f_in.first;
+    rule r_other (!is_payload(f_in.first));
         f_in.deq;
-        case(x) matches
-            tagged Header .h: begin
-                if(csi2_is_frame_start(h.dt)) begin
-                    rg_sof <= True;
-                    pw_fs.send;
-                end else if(csi2_is_long(h.dt)) begin
-                    rg_dt <= h.dt;
-                    rg_vc <= h.vc;
-                end
+        if(f_in.first matches tagged Header .h) begin
+            if(csi2_is_frame_start(h.dt)) begin
+                rg_sof <= True;
+                pw_fs.send;
+            end else if(csi2_is_long(h.dt)) begin
+                rg_dt <= h.dt;
+                rg_vc <= h.vc;
             end
-            default: noAction;
-        endcase
+        end
     endrule
 
     interface axis     = i_tx.fab;
