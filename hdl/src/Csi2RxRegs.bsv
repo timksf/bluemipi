@@ -24,6 +24,7 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
 
     Wire#(Csi2RxEvents_t#(n)) w_ev    <- mkDWire(unpack(0));
     Csi2Strobes_t             p        = w_ev.packet;
+    Csi2FrameError_t          ferr     = w_ev.frame_error;
     Bool                      fs       = p.header && csi2_is_frame_start(p.dt);
     Bool                      fe       = p.header && csi2_is_frame_end(p.dt);
     Bool                      long_p   = p.header && csi2_is_long(p.dt);
@@ -33,7 +34,7 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
     Bool                      ecc_err  = isValid(p.ecc_error);
     Bool                      crc_ok   = p.crc == tagged Valid True;
     Bool                      crc_err  = p.crc == tagged Valid False;
-    Bool                      frm_err  = w_ev.frame_error != 0;
+    Bool                      frm_err  = ferr != unpack(0);
     Bool                      dropped  = w_ev.overflow || w_ev.axis_drop;
 
     function Maybe#(Bool) set_if(Bool c)                          = c ? tagged Valid True : tagged Invalid;
@@ -101,6 +102,7 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
 
     csr_reg_def('h48, "RX_FRAME_CHECK", "Frame check failures, write one to clear");
     Vector#(4, String) ferr_name = vec("FS_IN_FRAME", "FE_NO_FS", "LINE_COUNT", "LINE_LENGTH");
+    Vector#(4, Bool)   ferr_ev   = vec(ferr.fs_in_frame, ferr.fe_no_fs, ferr.line_count, ferr.line_length);
     Vector#(4, String) ferr_desc = vec(
         "Frame start before the frame end of the previous frame.",
         "Frame end without a frame start.",
@@ -108,7 +110,7 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
         "Line with a word count other than EXPECT.WC or the first line of the frame."
     );
     for(Integer i = 0; i < 4; i = i + 1) begin
-        ReadOnly#(Bool) rg_ferr <- csr_reg_w1c('h48, False,          i, set_if(w_ev.frame_error[i] == 1), ferr_name[i], ferr_name[i], ferr_desc[i]);
+        ReadOnly#(Bool) rg_ferr <- csr_reg_w1c('h48, False,          i, set_if(ferr_ev[i]),  ferr_name[i], ferr_name[i], ferr_desc[i]);
     end
 
     if(stats) begin

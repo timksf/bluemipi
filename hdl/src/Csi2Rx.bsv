@@ -66,10 +66,18 @@ Csi2Strobes_t csi2_no_strobes = Csi2Strobes_t {
     eot_abort:    False
 };
 
+//frame check failures
+typedef struct {
+    Bool line_length;
+    Bool line_count;
+    Bool fe_no_fs;
+    Bool fs_in_frame;
+} Csi2FrameError_t deriving(Bits, Eq, FShow);
+
 //strobes, and the lane states as levels
 typedef struct {
     Csi2Strobes_t               packet;
-    Bit#(4)                     frame_error;        //bits of RX_FRAME_CHECK
+    Csi2FrameError_t            frame_error;
     Maybe#(UInt#(16))           frame_lines;        //at the frame end of a checked frame
     Bool                        overflow;           //an event was dropped in the byte clock domain
     Bool                        axis_drop;
@@ -161,7 +169,7 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
     Reg#(Bool)                         rg_frame      <- mkReg(False);           //between frame start and frame end
     Reg#(UInt#(16))                    rg_lines      <- mkReg(0);
     Reg#(Maybe#(Bit#(16)))             rg_line_wc    <- mkReg(tagged Invalid);  //length of the first line
-    Reg#(Bit#(4))                      rg_ferr       <- mkReg(0);
+    Reg#(Csi2FrameError_t)             rg_ferr       <- mkReg(unpack(0));
     Reg#(Maybe#(UInt#(16)))            rg_flines     <- mkReg(tagged Invalid);
     FIFOF#(Csi2Event_t#(n))            f_axis        <- mkSizedBRAMFIFOF(cfg.axis_depth);
     RWire#(Csi2Event_t#(n))            w_axis        <- mkRWire;
@@ -315,7 +323,12 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
         Bool     bad_count   = s.exp_lines != 0 && rg_lines != s.exp_lines;
         Bit#(16) want_wc     = s.exp_wc != 0 ? s.exp_wc : fromMaybe(p.wc, rg_line_wc);
         Bool     bad_length  = p.wc != want_wc;
-        rg_ferr   <= { pack(line && bad_length), pack(frame_end && bad_count), pack(fe_no_fs), pack(fs_in_frame) };
+        rg_ferr <= Csi2FrameError_t {
+            line_length: line && bad_length,
+            line_count:  frame_end && bad_count,
+            fe_no_fs:    fe_no_fs,
+            fs_in_frame: fs_in_frame
+        };
         rg_flines <= frame_end ? tagged Valid rg_lines : tagged Invalid;
 
         if(fs)      rg_frame <= True;
