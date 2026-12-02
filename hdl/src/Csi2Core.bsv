@@ -404,13 +404,15 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
     rule r_assemble;
         Csi2PktSlot_t#(n) out  = tagged PktNone;
         Csi2AsmState_t    next = rg_asm;
+        //packet processing FSM, aborts if alignment is lost
         case(rg_align) matches
             tagged AlignWord .w &&& (w.first || rg_asm == ASM_HEADER): begin
+                //assemble header from active lanes
                 Bit#(3)             pos      = w.first ? 0 : rg_hpos;
                 Bit#(3)             next_pos = pos + pack(rg_lanes);
                 Bool                complete = next_pos == 4;
                 Vector#(4, Bit#(8)) h        = put_header(rg_hdr, pos, w.data);
-                rg_hdr  <= take(h);
+                rg_hdr  <= take(h); //only need assembly storage for at  most 3 header bytes
                 rg_hpos <= next_pos;
                 next = complete ? ASM_BODY : ASM_HEADER;
                 if(complete) out = tagged PktHeader tuple2({ h[2], h[1], h[0] }, h[3]);
