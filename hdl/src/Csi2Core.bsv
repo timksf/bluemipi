@@ -214,7 +214,7 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
     Reg#(Vector#(n, Maybe#(UInt#(3)))) rg_lock    <- mkReg(replicate(tagged Invalid));  //sync offset
     Reg#(Vector#(n, Bool))             rg_early   <- mkReg(replicate(False));           //locked a byte before the slowest lane
     Reg#(Vector#(n, Bool))             rg_used    <- mkReg(replicate(False));           //the burst already delivered a packet
-    Reg#(Bool)                         rg_aligned <- mkReg(False);
+    Reg#(Bool)                         rg_locked <- mkReg(False);
     Reg#(Bool)                         rg_first   <- mkReg(False);
     Reg#(Bool)                         rg_waiting <- mkReg(False);
     Reg#(UInt#(16))                    rg_since   <- mkReg(0);
@@ -250,6 +250,7 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
 
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_settings;
+        //only allow min(built, supported, requested) lanes to be active
         UInt#(3) built     = fromInteger(lanes);
         UInt#(3) requested = w_settings.lanes;
         Bool     supported = requested == 1 || requested == 2 || requested == 4;
@@ -262,7 +263,7 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
     endrule
 
     //physical lane q with its polarity and bit order corrected
-    function Bit#(8) corrected(Integer q);
+    function Bit#(8) correct_lane(Integer q);
         Bool    inverted = w_settings.invert[q] == 1;
         Bit#(8) b        = inverted ? ~w_raw[q] : w_raw[q];
         return w_settings.bit_reverse ? reverseBits(b) : b;
@@ -278,7 +279,7 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
     //stage 1: lane map, polarity and bit order
     (* fire_when_enabled, no_implicit_conditions *)
     rule r_input;
-        rg_bytes <= genWith(mapped(genWith(corrected), 0));
+        rg_bytes <= genWith(mapped(genWith(correct_lane), 0));
         rg_arm1  <= genWith(mapped(w_armed, False));
     endrule
 
@@ -299,8 +300,8 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
     //with LP gating a lane locks once per burst
     function Maybe#(UInt#(3)) find_lock(Integer l);
         Bool may_lock = !rg_lp_gate || (rg_arm2[l] && !rg_used[l]);
-        Bool take     = rg_lane_on[l] && may_lock && !isValid(rg_lock[l]);
-        return take ? rg_found[l] : rg_lock[l];
+        Bool new_lock = rg_lane_on[l] && may_lock && !isValid(rg_lock[l]);
+        return new_lock ? rg_found[l] : rg_lock[l];
     endfunction
 
     //the byte after the sync is at bit k + 16 one cycle after locking, or k + 8 for an early lane
@@ -311,16 +312,18 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
         return rg_lane_on[l] ? b : 0;
     endfunction
 
-    function Bool lane_locked(Bool on, Maybe#(UInt#(3)) lock)  = on && isValid(lock);
-    function Bool lane_missing(Bool on, Maybe#(UInt#(3)) lock) = on && !isValid(lock);
-    function Bool lane_silent(Bool on, Bool arm)               = on && !arm;
-    function Bool next_used(Bool done, Bool arm, Bool used)    = arm && (used || done);
+    function Bool lane_locked (Bool on,     Maybe#(UInt#(3)) lock) = on && isValid(lock);
+    function Bool lane_missing(Bool on,     Maybe#(UInt#(3)) lock) = on && !isValid(lock);
+    function Bool lane_silent (Bool on,     Bool arm)              = on && !arm;
+    function Bool next_used   (Bool done,   Bool arm, Bool used)   = arm && (used || done);
 
     //stage 3, searching: collect locks until every active lane has one
     (* fire_when_enabled, no_implicit_conditions *)
-    rule r_find (!rg_aligned);
+    rule r_find_locks (!rg_locked);
         Vector#(n, Maybe#(UInt#(3))) lock = genWith(find_lock);
 
+        //lock acquisition starts with the first lane that locks and times out after one additional byte clock
+        //lanes either lock in cycle N or N+1. If not all lock in N, then those locking in N are marked early
         Bool some_locked  = any(id, zipWith(lane_locked,  rg_lane_on, lock));
         Bool some_missing = any(id, zipWith(lane_missing, rg_lane_on, lock));
         Bool partial      = some_missing && some_locked;
@@ -329,31 +332,42 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
         Bool complete     = !some_missing && !restart;
 
         rg_align   <= tagged AlignNone;
-        rg_aligned <= complete;
+        rg_locked  <= complete;
         rg_first   <= complete;
         rg_waiting <= partial && !restart;
-        rg_lock    <= restart ? replicate(tagged Invalid) : lock;
-        rg_early   <= complete ? map(isValid, rg_lock) : replicate(False);
+        rg_lock    <= restart  ? replicate(tagged Invalid) : lock;
+        rg_early   <= complete ? map(isValid, rg_lock)     : replicate(False);
+
+        //lanes may be in use already during an HS burst, so do not lock again
         rg_used    <= zipWith(next_used(False), rg_arm2, rg_used);
 
-        if(timeout && f_timeout.notFull) f_timeout.enq(0);
-        if(timeout && snapshot) w_snap.wset(Csi2Timeout_t {
-            win:    rg_win,
-            locked: map(isValid, rg_lock),
-            offs:   map(fromMaybe(0), rg_lock),
-            armed:  rg_arm2,
-            since:  rg_since
-        });
+        if(timeout && f_timeout.notFull) 
+            f_timeout.enq(0);
+
+        //snapshot state when timeout occurs for debug
+        if(timeout && snapshot) 
+            w_snap.wset(Csi2Timeout_t {
+                win:    rg_win,
+                locked: map(isValid,        rg_lock),
+                offs:   map(fromMaybe(0),   rg_lock),
+                armed:  rg_arm2,
+                since:  rg_since
+            });
     endrule
 
     //stage 3, aligned: one word per cycle until the decoder releases the lanes or the burst ends
     (* fire_when_enabled, no_implicit_conditions *)
-    rule r_deliver (rg_aligned);
+    rule r_data (rg_locked);
+        //lanes can be lost during a burst, indicated by the LP state machine
+        //lanes can only be lost when the LP state machine is used
         Bool some_silent = any(id, zipWith(lane_silent, rg_lane_on, rg_arm2));
         Bool lost        = rg_lp_gate && some_silent;
+
+        //a lane is released either when its packet finished or an ECC error occurred down the line
         Bool released    = isValid(rg_release);
         Bool packet_done = rg_release == tagged Valid True;
 
+        //a byte is somewhere in the rg_win with the bit offset determined during lock acquisition
         Csi2Word_t#(n) word = Csi2Word_t {
             data:  genWith(aligned_byte),
             first: rg_first
@@ -363,7 +377,7 @@ module mkCsi2Core#(Bool snapshot)(Csi2Core_ifc#(n));
         rg_used  <= zipWith(next_used(packet_done), rg_arm2, rg_used);
 
         if(!rg_enable || lost || released) begin
-            rg_aligned <= False;
+            rg_locked  <= False;
             rg_lock    <= replicate(tagged Invalid);
             rg_early   <= replicate(False);
         end
