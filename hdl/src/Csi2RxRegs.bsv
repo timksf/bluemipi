@@ -1,6 +1,5 @@
 package Csi2RxRegs;
 
-import BuildVector :: *;
 import Vector :: *;
 
 import BlueCSRCore :: *;
@@ -22,7 +21,7 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
     );
     Integer lanes = valueOf(n);
 
-    Wire#(Csi2RxEvents_t#(n)) w_ev    <- mkDWire(unpack(0));
+    Wire#(Csi2RxEvents_t#(n)) w_ev     <- mkDWire(unpack(0));
     Csi2Strobes_t             p        = w_ev.packet;
     Csi2FrameError_t          ferr     = w_ev.frame_error;
     Bool                      fs       = p.header && csi2_is_frame_start(p.dt);
@@ -36,9 +35,14 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
     Bool                      crc_err  = p.crc == tagged Valid False;
     Bool                      frm_err  = ferr != unpack(0);
     Bool                      dropped  = w_ev.overflow || w_ev.axis_drop;
+    Bool                      lane_to  = p.lane_timeout;
+    Bool                      eot_ab   = p.eot_abort;
+    Bool                      fs_in_fr = ferr.fs_in_frame;
+    Bool                      fe_no_fs = ferr.fe_no_fs;
+    Bool                      line_cnt = ferr.line_count;
+    Bool                      line_len = ferr.line_length;
 
-    function Maybe#(Bool) set_if(Bool c)                          = c ? tagged Valid True : tagged Invalid;
-    function Bool active(ReadOnly#(Bool) pending, Reg#(Bool) ena) = pending && ena;
+    function Maybe#(Bool) set_if(Bool c) = c ? tagged Valid True : tagged Invalid;
 
     csr_regmap_def("Csi2Rx", "MIPI CSI-2 receiver");
 
@@ -87,31 +91,31 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
     let rg_exp_lines <- csr_reg_rw(     'h24, UInt#(16)'(0),         0,                     "LINES",       "Lines",          "Lines per frame, zero disables the check.");
     let rg_exp_wc    <- csr_reg_rw(     'h24, Bit#(16)'(0),          16,                    "WC",          "Line bytes",     "Word count of every line. Zero compares each with the first one of the frame.");
 
-    //interrupt sources
-    Vector#(8, String) irq_name = vec("FRAME_START", "FRAME_END", "ECC_ERROR", "CRC_ERROR", "FRAME_ERROR", "LANE_TIMEOUT", "EOT_ABORT", "OVERFLOW");
-    Vector#(8, Bool)   irq_ev   = vec(fs, fe, ecc_err, crc_err, frm_err, p.lane_timeout, p.eot_abort, dropped);
-
     csr_reg_def('h28, "RX_IRQ_STATUS", "Pending interrupt sources, write one to clear");
+    let rg_pend_fs   <- csr_reg_w1c(    'h28, False,                 0, set_if(fs),         "FRAME_START", "FRAME_START",    "Set by the event.");
+    let rg_pend_fe   <- csr_reg_w1c(    'h28, False,                 1, set_if(fe),         "FRAME_END",   "FRAME_END",      "Set by the event.");
+    let rg_pend_ecc  <- csr_reg_w1c(    'h28, False,                 2, set_if(ecc_err),    "ECC_ERROR",   "ECC_ERROR",      "Set by the event.");
+    let rg_pend_crc  <- csr_reg_w1c(    'h28, False,                 3, set_if(crc_err),    "CRC_ERROR",   "CRC_ERROR",      "Set by the event.");
+    let rg_pend_frm  <- csr_reg_w1c(    'h28, False,                 4, set_if(frm_err),    "FRAME_ERROR", "FRAME_ERROR",    "Set by the event.");
+    let rg_pend_lto  <- csr_reg_w1c(    'h28, False,                 5, set_if(lane_to),    "LANE_TIMEOUT", "LANE_TIMEOUT",  "Set by the event.");
+    let rg_pend_eot  <- csr_reg_w1c(    'h28, False,                 6, set_if(eot_ab),     "EOT_ABORT",   "EOT_ABORT",      "Set by the event.");
+    let rg_pend_ovf  <- csr_reg_w1c(    'h28, False,                 7, set_if(dropped),    "OVERFLOW",    "OVERFLOW",       "Set by the event.");
+
     csr_reg_def('h2c, "RX_IRQ_ENABLE", "Interrupt sources driving irq");
-    Vector#(8, ReadOnly#(Bool)) rg_pend   = newVector;
-    Vector#(8, Reg#(Bool))      rg_irq_en = newVector;
-    for(Integer i = 0; i < 8; i = i + 1) begin
-        rg_pend[i]   <- csr_reg_w1c(    'h28, False,                 i, set_if(irq_ev[i]),   irq_name[i], irq_name[i],    "Set by the event.");
-        rg_irq_en[i] <- csr_reg_rw(     'h2c, False,                 i,                     irq_name[i], irq_name[i],    "Enables the source.");
-    end
+    let rg_ien_fs    <- csr_reg_rw(     'h2c, False,                 0,                     "FRAME_START", "FRAME_START",    "Enables the source.");
+    let rg_ien_fe    <- csr_reg_rw(     'h2c, False,                 1,                     "FRAME_END",   "FRAME_END",      "Enables the source.");
+    let rg_ien_ecc   <- csr_reg_rw(     'h2c, False,                 2,                     "ECC_ERROR",   "ECC_ERROR",      "Enables the source.");
+    let rg_ien_crc   <- csr_reg_rw(     'h2c, False,                 3,                     "CRC_ERROR",   "CRC_ERROR",      "Enables the source.");
+    let rg_ien_frm   <- csr_reg_rw(     'h2c, False,                 4,                     "FRAME_ERROR", "FRAME_ERROR",    "Enables the source.");
+    let rg_ien_lto   <- csr_reg_rw(     'h2c, False,                 5,                     "LANE_TIMEOUT", "LANE_TIMEOUT",  "Enables the source.");
+    let rg_ien_eot   <- csr_reg_rw(     'h2c, False,                 6,                     "EOT_ABORT",   "EOT_ABORT",      "Enables the source.");
+    let rg_ien_ovf   <- csr_reg_rw(     'h2c, False,                 7,                     "OVERFLOW",    "OVERFLOW",       "Enables the source.");
 
     csr_reg_def('h48, "RX_FRAME_CHECK", "Frame check failures, write one to clear");
-    Vector#(4, String) ferr_name = vec("FS_IN_FRAME", "FE_NO_FS", "LINE_COUNT", "LINE_LENGTH");
-    Vector#(4, Bool)   ferr_ev   = vec(ferr.fs_in_frame, ferr.fe_no_fs, ferr.line_count, ferr.line_length);
-    Vector#(4, String) ferr_desc = vec(
-        "Frame start before the frame end of the previous frame.",
-        "Frame end without a frame start.",
-        "Frame end after a line count other than EXPECT.LINES.",
-        "Line with a word count other than EXPECT.WC or the first line of the frame."
-    );
-    for(Integer i = 0; i < 4; i = i + 1) begin
-        ReadOnly#(Bool) rg_ferr <- csr_reg_w1c('h48, False,          i, set_if(ferr_ev[i]),  ferr_name[i], ferr_name[i], ferr_desc[i]);
-    end
+                        csr_reg_w1c(    'h48, False,                 0, set_if(fs_in_fr),   "FS_IN_FRAME", "FS_IN_FRAME",    "Frame start before the frame end of the previous frame.");
+                        csr_reg_w1c(    'h48, False,                 1, set_if(fe_no_fs),   "FE_NO_FS",    "FE_NO_FS",       "Frame end without a frame start.");
+                        csr_reg_w1c(    'h48, False,                 2, set_if(line_cnt),   "LINE_COUNT",  "LINE_COUNT",     "Frame end after a line count other than EXPECT.LINES.");
+                        csr_reg_w1c(    'h48, False,                 3, set_if(line_len),   "LINE_LENGTH", "LINE_LENGTH",    "Line with a word count other than EXPECT.WC or the first line of the frame.");
 
     if(stats) begin
         csr_reg_def('h30, "RX_FRAME", "Last frame start");
@@ -232,7 +236,7 @@ module [BlueCSRCtx_t#(32, 32)] csi2_rx_regs#(UInt#(9) taps, Bool stats)(Csi2RxRe
         w_ev <= e;
     endmethod
 
-    method irq = any(id, zipWith(active, rg_pend, rg_irq_en));
+    method irq = (rg_pend_fs && rg_ien_fs) || (rg_pend_fe && rg_ien_fe) || (rg_pend_ecc && rg_ien_ecc) || (rg_pend_crc && rg_ien_crc) || (rg_pend_frm && rg_ien_frm) || (rg_pend_lto && rg_ien_lto) || (rg_pend_eot && rg_ien_eot) || (rg_pend_ovf && rg_ien_ovf);
 endmodule
 
 interface Csi2RxBlock_ifc#(numeric type n);
