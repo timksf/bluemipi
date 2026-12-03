@@ -261,7 +261,8 @@ module mkCsi2Rx#(Csi2RxCfg_t cfg, DphyFrontEnd_ifc#(n) phy)(Csi2Rx_ifc#(n))
         Bool             tick = rg_ms == fromInteger(cfg.ms_cycles - 1);
         rg_ms      <= tick ? 0 : rg_ms + 1;
         rg_khz     <= tick ? tagged Valid (st.cycles - rg_cyc_ms) : tagged Invalid;
-        if(tick) rg_cyc_ms <= st.cycles;
+        if(tick) 
+            rg_cyc_ms <= st.cycles;
         rg_ovf     <= st.overflows != rg_ovf_was;
         rg_ovf_was <= st.overflows;
     endrule
